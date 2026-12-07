@@ -69,6 +69,20 @@ struct DisplayRow: Sendable, Identifiable {
     let leftCells: [DisplayCell]
     let rightCells: [DisplayCell]
     let hasDiff: Bool
+    /// 行首色条类型（取该行最显著的变更类别）
+    let marker: CellChangeKind?
+}
+
+/// 一列在对齐后的渲染信息：两侧标题、源列索引与统一列宽。
+struct ColumnInfo: Sendable {
+    let leftTitle: String
+    let rightTitle: String
+    let leftIndex: Int?
+    let rightIndex: Int?
+    let width: Double
+
+    var onlyRight: Bool { leftIndex == nil }
+    var onlyLeft: Bool { rightIndex == nil }
 }
 
 enum SheetPairKind: String, Sendable {
@@ -93,9 +107,12 @@ struct SheetPair: Sendable, Identifiable {
     let leftName: String
     let rightName: String
     let matchedBy: String
-    let columnHeaders: [(String, String)]
+    let columns: [ColumnInfo]
     let rows: [DisplayRow]
     let diffs: [CellDiff]
+    /// 被裁掉的稀疏空白行/列数量，用于界面提示
+    let hiddenRowCount: Int
+    let hiddenColumnCount: Int
 
     var diffCount: Int { diffs.count }
     var title: String {
@@ -268,6 +285,79 @@ enum SpreadsheetEngine {
         return sheet.cell(row: row, col: col)
     }
 
+    // MARK: 空白区域判定
+
+    /// 该行在该表内是否完全无内容（超出范围也算空）
+    private static func rowIsBlank(_ sheet: SheetData?, _ row: Int?) -> Bool {
+        guard let sheet, let row, row >= 0, row <= sheet.maxRow, sheet.maxCol >= 0 else { return true }
+        if sheet.cells[row] == nil { return true }
+        for col in 0...sheet.maxCol {
+            if !sheet.cell(row: row, col: col).isReallyEmpty { return false }
+        }
+        return true
+    }
+
+    /// 该列在该表内是否完全无内容
+    private static func columnIsBlank(_ sheet: SheetData?, _ col: Int?) -> Bool {
+        guard let sheet, let col, col >= 0, col <= sheet.maxCol, sheet.maxRow >= 0 else { return true }
+        for row in 0...sheet.maxRow {
+            if !sheet.cell(row: row, col: col).isReallyEmpty { return false }
+        }
+        return true
+    }
+
+    static func columnName(_ index: Int?) -> String {
+        guard let index, index >= 0 else { return "—" }
+        var value = index
+        var result = ""
+        while value >= 0 {
+            result = String(UnicodeScalar(65 + value % 26)!) + result
+            value = value / 26 - 1
+        }
+        return result
+    }
+
+    // MARK: 列宽估算
+
+    /// 中文等宽字符按 2 计，用于估算显示宽度
+    private static func displayWidth(_ text: String) -> Int {
+        var width = 0
+        for scalar in text.unicodeScalars {
+            width += scalar.value > 0x2E80 ? 2 : 1
+            if width > 40 { return 40 }
+        }
+        return width
+    }
+
+    private static func columnWidth(left: SheetData?,
+                                    right: SheetData?,
+                                    leftCol: Int?,
+                                    rightCol: Int?,
+                                    rows: [(Int?, Int?)],
+                                    headerTitles: (String, String)) -> Double {
+        var widest = max(displayWidth(headerTitles.0), displayWidth(headerTitles.1))
+        widest = max(widest, 3)
+        for (leftRow, rightRow) in rows {
+            if let leftRow, let leftCol {
+                widest = max(widest, displayWidth(cell(left, row: leftRow, col: leftCol).displayText))
+            }
+            if let rightRow, let rightCol {
+                widest = max(widest, displayWidth(cell(right, row: rightRow, col: rightCol).displayText))
+            }
+        }
+        return min(260, max(84, Double(widest) * 6.9 + 20))
+    }
+
+    /// 行首色条取最显著的变更类别
+    private static func dominantKind(_ kinds: [CellChangeKind], isAdded: Bool, isRemoved: Bool) -> CellChangeKind? {
+        if isAdded { return .addedRow }
+        if isRemoved { return .removedRow }
+        if kinds.contains(.value) { return .value }
+        if kinds.contains(.formula) { return .formula }
+        if kinds.contains(.typeChange) { return .typeChange }
+        return nil
+    }
+
     // MARK: 构建配对结果
 
     private static func makePair(kind: SheetPairKind,
@@ -275,39 +365,64 @@ enum SpreadsheetEngine {
                                  right: SheetData?,
                                  matchedBy: String,
                                  leftOnly: Bool) -> SheetPair {
-        let leftSignatures: [String] = left.map { sheet in
+        let leftRowSigs: [String] = left.map { sheet in
             let rows: [String] = sheet.maxRow < 0
                 ? []
                 : (0...sheet.maxRow).map { rowSignature(sheet, $0) }
             return rows
         } ?? []
-        let rightSignatures: [String] = right.map { sheet in
+        let rightRowSigs: [String] = right.map { sheet in
             let rows: [String] = sheet.maxRow < 0
                 ? []
                 : (0...sheet.maxRow).map { rowSignature(sheet, $0) }
             return rows
         } ?? []
-        let leftColumnSignatures: [String] = left.map { sheet in
+        let leftColSigs: [String] = left.map { sheet in
             let columns: [String] = sheet.maxCol < 0
                 ? []
                 : (0...sheet.maxCol).map { columnSignature(sheet, $0) }
             return columns
         } ?? []
-        let rightColumnSignatures: [String] = right.map { sheet in
+        let rightColSigs: [String] = right.map { sheet in
             let columns: [String] = sheet.maxCol < 0
                 ? []
                 : (0...sheet.maxCol).map { columnSignature(sheet, $0) }
             return columns
         } ?? []
 
-        let rowAlignments = DiffEngine.alignedIndices(left: leftSignatures, right: rightSignatures)
-        let columnAlignments = DiffEngine.alignedIndices(left: leftColumnSignatures, right: rightColumnSignatures)
+        let rawRows = DiffEngine.alignedIndices(left: leftRowSigs, right: rightRowSigs)
+        let rawColumns = DiffEngine.alignedIndices(left: leftColSigs, right: rightColSigs)
 
-        var headers: [(String, String)] = []
+        // 两侧同时无内容的行/列直接剔除，避免稀疏表大面积铺空白
+        let rowAlignments = rawRows.filter { alignment in
+            !(rowIsBlank(left, alignment.0) && rowIsBlank(right, alignment.1))
+        }
+        let columnAlignments = rawColumns.filter { alignment in
+            !(columnIsBlank(left, alignment.0) && columnIsBlank(right, alignment.1))
+        }
+        let hiddenRowCount = rawRows.count - rowAlignments.count
+        let hiddenColumnCount = rawColumns.count - columnAlignments.count
+
+        var columns: [ColumnInfo] = []
         for (leftCol, rightCol) in columnAlignments {
-            let lName = cell(left, row: 0, col: leftCol).displayText
-            let rName = cell(right, row: 0, col: rightCol).displayText
-            headers.append((lName.isEmpty ? "—" : lName, rName.isEmpty ? "—" : rName))
+            let leftTitle = cell(left, row: 0, col: leftCol).displayText
+            let rightTitle = cell(right, row: 0, col: rightCol).displayText
+            let titles = (
+                leftTitle.isEmpty ? columnName(leftCol) : leftTitle,
+                rightTitle.isEmpty ? columnName(rightCol) : rightTitle
+            )
+            columns.append(ColumnInfo(
+                leftTitle: titles.0,
+                rightTitle: titles.1,
+                leftIndex: leftCol,
+                rightIndex: rightCol,
+                width: columnWidth(left: left,
+                                   right: right,
+                                   leftCol: leftCol,
+                                   rightCol: rightCol,
+                                   rows: rowAlignments,
+                                   headerTitles: titles)
+            ))
         }
 
         var displayRows: [DisplayRow] = []
@@ -320,13 +435,11 @@ enum SpreadsheetEngine {
             var leftCells: [DisplayCell] = []
             var rightCells: [DisplayCell] = []
             var rowHasDiff = false
+            var rowKinds: [CellChangeKind] = []
 
-            for columnAlignment in columnAlignments {
-                let leftCol = columnAlignment.0
-                let rightCol = columnAlignment.1
-
-                let leftCell = cell(left, row: leftRow, col: leftCol)
-                let rightCell = cell(right, row: rightRow, col: rightCol)
+            for (columnIndex, column) in columns.enumerated() {
+                let leftCell = cell(left, row: leftRow, col: column.leftIndex)
+                let rightCell = cell(right, row: rightRow, col: column.rightIndex)
 
                 let kinds: [CellChangeKind]
                 if leftRow == nil {
@@ -342,13 +455,14 @@ enum SpreadsheetEngine {
 
                 if !kinds.isEmpty {
                     rowHasDiff = true
+                    rowKinds.append(contentsOf: kinds)
                     diffs.append(CellDiff(
                         row: index,
-                        col: leftCells.count - 1,
+                        col: columnIndex,
                         leftRow: leftRow,
                         rightRow: rightRow,
-                        leftCol: leftCol,
-                        rightCol: rightCol,
+                        leftCol: column.leftIndex,
+                        rightCol: column.rightIndex,
                         left: leftCell,
                         right: rightCell,
                         kinds: kinds
@@ -362,7 +476,8 @@ enum SpreadsheetEngine {
                 rightNumber: rightRow.map { $0 + 1 },
                 leftCells: leftCells,
                 rightCells: rightCells,
-                hasDiff: rowHasDiff
+                hasDiff: rowHasDiff,
+                marker: dominantKind(rowKinds, isAdded: leftRow == nil, isRemoved: rightRow == nil)
             ))
         }
 
@@ -371,9 +486,11 @@ enum SpreadsheetEngine {
             leftName: left?.name ?? "",
             rightName: right?.name ?? "",
             matchedBy: matchedBy,
-            columnHeaders: headers,
+            columns: columns,
             rows: displayRows,
-            diffs: diffs
+            diffs: diffs,
+            hiddenRowCount: hiddenRowCount,
+            hiddenColumnCount: hiddenColumnCount
         )
     }
 }

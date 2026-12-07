@@ -65,19 +65,25 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # 同步更新旧版直链的资产，避免之前拿过链接的用户拿到旧版
-          for tag in v1.0.0 v1.1.0; do
+          for tag in v1.0.0 v1.1.0 v1.2.0; do
             gh release upload "$tag" \
               output/DocCompare-arm64.zip#DocCompare-arm64.zip \
               --clobber 2>/dev/null || true
           done
 
-          gh release delete v1.2.0 --yes 2>/dev/null || true
-          gh release create v1.2.0 \
+          gh release delete v1.3.0 --yes 2>/dev/null || true
+          gh release create v1.3.0 \
             output/DocCompare-arm64.zip#DocCompare-arm64.zip \
-            --title "DocCompare v1.2.0 (Apple Silicon)" \
+            --title "DocCompare v1.3.0 (Apple Silicon)" \
             --notes "macOS 原生文档对比工具，arm64 原生编译。
 
-          v1.2.0 更新 — Excel 表格专项升级：
+          v1.3.0 更新 — Excel 对比可读性重做：
+          - 左右拆成两块独立面板：蓝「原表」/ 紫「新表」，各自圆角边框与文件名，中间留白不再粘连
+          - 两侧均无内容的空白行 / 空白列自动剔除，标题栏提示「已隐藏 N 空行 · M 空列」
+          - 列宽按内容自适应（84~260pt），中文字符双倍计宽，长文本不再挤成一片
+          - 差异单元格左红右绿区分新旧，行首色条标注差异类型，行号同步高亮
+          - 表头显示列字母 A/B/C 加列名，单边列用灰底标示
+          - 差异清单加类型色条，附「红底=原表旧值 / 绿底=新表新值」图例
           - 工作表按「名称精确 → 名称相近 → 按位置 → 手动改配」四级配对
           - 单元格矩阵比较，保留行列坐标、公式、类型、隐藏状态
           - 行/列签名 Myers 对齐：插入行列不会导致后续整片误报
