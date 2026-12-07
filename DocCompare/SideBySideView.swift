@@ -14,15 +14,14 @@ struct SideBySideView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // 固定表头
             HStack(spacing: 0) {
-                header(title: leftTitle, systemImage: "doc.text")
+                header(title: leftTitle, systemImage: "doc.text", tint: .blue)
                     .frame(maxWidth: .infinity)
                 Divider()
-                header(title: rightTitle, systemImage: "doc.text")
+                header(title: rightTitle, systemImage: "doc.text", tint: .green)
                     .frame(maxWidth: .infinity)
             }
-            .background(Color(nsColor: .controlBackgroundColor))
+            .background(Color(nsColor: .controlBackgroundColor).opacity(0.65))
 
             Divider()
 
@@ -50,12 +49,18 @@ struct SideBySideView: View {
         max(360, (geo.size.width - 1) / 2)
     }
 
-    private func header(title: String, systemImage: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: systemImage)
-                .foregroundStyle(.secondary)
+    private func header(title: String, systemImage: String, tint: Color) -> some View {
+        HStack(spacing: 7) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(tint.opacity(0.14))
+                    .frame(width: 20, height: 20)
+                Image(systemName: systemImage)
+                    .font(.system(size: 11))
+                    .foregroundStyle(tint)
+            }
             Text(title)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 0)
@@ -67,12 +72,8 @@ struct SideBySideView: View {
     private func column(side: DiffSide, width: CGFloat) -> some View {
         LazyVStack(spacing: 0) {
             ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
-                if side == .left {
-                    DiffLineRow(line: line, side: side, isHighlighted: highlightIndex == index)
-                        .id(line.id)
-                } else {
-                    DiffLineRow(line: line, side: side, isHighlighted: highlightIndex == index)
-                }
+                DiffLineRow(line: line, side: side, isHighlighted: highlightIndex == index)
+                    .id(line.id)
             }
         }
         .frame(width: width, alignment: .leading)
@@ -97,35 +98,49 @@ struct DiffLineRow: View {
         }
     }
 
+    private var markerColor: Color {
+        switch line.type {
+        case .equal:   return Color.clear
+        case .changed: return Color.orange
+        case .added:   return side == .right ? Color.green : Color.clear
+        case .removed: return side == .left ? Color.red : Color.clear
+        }
+    }
+
     private var rowBackground: Color {
-        if isHighlighted { return Color.accentColor.opacity(0.22) }
+        if isHighlighted { return Color.accentColor.opacity(0.20) }
         switch line.type {
         case .equal:
             return Color.clear
         case .changed:
-            return Color.orange.opacity(0.13)
+            return Color.orange.opacity(0.09)
         case .added:
-            return side == .right ? Color.green.opacity(0.16) : Color.gray.opacity(0.07)
+            return side == .right ? Color.green.opacity(0.12) : Color.gray.opacity(0.05)
         case .removed:
-            return side == .left ? Color.red.opacity(0.14) : Color.gray.opacity(0.07)
+            return side == .left ? Color.red.opacity(0.10) : Color.gray.opacity(0.05)
         }
     }
 
     private var inlineHighlight: Color {
-        side == .left ? Color.red.opacity(0.24) : Color.green.opacity(0.24)
+        side == .left ? Color.red.opacity(0.26) : Color.green.opacity(0.26)
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            Rectangle()
+                .fill(markerColor)
+                .frame(width: 3)
+
             Text(entry?.number.formatted() ?? "")
-                .frame(width: 42, alignment: .trailing)
-                .font(.system(size: 11, design: .monospaced))
+                .frame(width: 40, alignment: .trailing)
+                .font(.system(size: 10.5, design: .monospaced))
                 .foregroundStyle(.secondary)
+                .padding(.trailing, 9)
 
             if let entry {
                 HStack(spacing: 0) {
                     ForEach(Array(segments(for: entry.text, other: otherText).enumerated()), id: \.offset) { _, segment in
-                        Text(segment.text)
+                        Text(segment.text.isEmpty ? " " : segment.text)
                             .font(.system(size: 12.5, design: .monospaced))
                             .lineLimit(1)
                             .background(segment.highlight ? inlineHighlight : Color.clear)
@@ -138,8 +153,8 @@ struct DiffLineRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(.vertical, 1.5)
-        .padding(.horizontal, 8)
+        .padding(.vertical, 2)
+        .padding(.trailing, 8)
         .background(rowBackground)
     }
 

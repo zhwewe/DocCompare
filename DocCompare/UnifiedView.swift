@@ -8,18 +8,24 @@ struct UnifiedView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Image(systemName: "doc.text")
-                    .foregroundStyle(.secondary)
+            HStack(spacing: 7) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(Color.accentColor.opacity(0.14))
+                        .frame(width: 20, height: 20)
+                    Image(systemName: "rectangle")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.accentColor)
+                }
                 Text(title)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(Color(nsColor: .controlBackgroundColor))
+            .background(Color(nsColor: .controlBackgroundColor).opacity(0.65))
 
             Divider()
 
@@ -57,6 +63,8 @@ struct UnifiedLineRow: View {
                 row(leftNo: line.left?.number,
                     rightNo: line.right?.number,
                     marker: " ",
+                    markerColor: .clear,
+                    hasMarker: false,
                     text: line.left?.text ?? "",
                     background: .clear)
 
@@ -64,52 +72,73 @@ struct UnifiedLineRow: View {
                 row(leftNo: line.left?.number,
                     rightNo: nil,
                     marker: "−",
+                    markerColor: .red,
+                    hasMarker: true,
                     text: line.left?.text ?? "",
-                    background: Color.red.opacity(0.12))
+                    background: Color.red.opacity(0.11))
                 row(leftNo: nil,
                     rightNo: line.right?.number,
                     marker: "+",
+                    markerColor: .green,
+                    hasMarker: true,
                     text: line.right?.text ?? "",
-                    background: Color.green.opacity(0.12))
+                    background: Color.green.opacity(0.11))
 
             case .removed:
                 row(leftNo: line.left?.number,
                     rightNo: nil,
                     marker: "−",
+                    markerColor: .red,
+                    hasMarker: true,
                     text: line.left?.text ?? "",
-                    background: Color.red.opacity(0.12))
+                    background: Color.red.opacity(0.11))
 
             case .added:
                 row(leftNo: nil,
                     rightNo: line.right?.number,
                     marker: "+",
+                    markerColor: .green,
+                    hasMarker: true,
                     text: line.right?.text ?? "",
-                    background: Color.green.opacity(0.12))
+                    background: Color.green.opacity(0.11))
             }
         }
-        .background(isHighlighted ? Color.accentColor.opacity(0.22) : Color.clear)
+        .background(isHighlighted ? Color.accentColor.opacity(0.20) : Color.clear)
     }
 
     private func row(leftNo: Int?,
                      rightNo: Int?,
                      marker: String,
+                     markerColor: Color,
+                     hasMarker: Bool,
                      text: String,
                      background: Color) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            Rectangle()
+                .fill(markerColor)
+                .frame(width: 3)
+
             Text(leftNo?.formatted() ?? "")
                 .frame(width: 38, alignment: .trailing)
-                .font(.system(size: 11, design: .monospaced))
+                .font(.system(size: 10.5, design: .monospaced))
                 .foregroundStyle(.secondary)
+                .padding(.trailing, 6)
 
             Text(rightNo?.formatted() ?? "")
                 .frame(width: 38, alignment: .trailing)
-                .font(.system(size: 11, design: .monospaced))
+                .font(.system(size: 10.5, design: .monospaced))
                 .foregroundStyle(.secondary)
+                .padding(.trailing, 8)
 
-            Text(marker)
-                .frame(width: 14, alignment: .center)
-                .font(.system(size: 12, weight: .bold, design: .monospaced))
-                .foregroundStyle(marker == "+" ? Color.green : (marker == "−" ? Color.red : Color.secondary))
+            ZStack {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(markerColor.opacity(hasMarker ? 0.18 : 0))
+                    .frame(width: 16, height: 16)
+                Text(marker)
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundStyle(hasMarker ? markerColor : Color.secondary)
+            }
+            .padding(.trailing, 8)
 
             Text(text.isEmpty ? " " : text)
                 .font(.system(size: 12.5, design: .monospaced))
@@ -118,8 +147,8 @@ struct UnifiedLineRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
         }
-        .padding(.vertical, 1.5)
-        .padding(.horizontal, 8)
+        .padding(.vertical, 2)
+        .padding(.trailing, 8)
         .background(background)
     }
 }

@@ -35,6 +35,7 @@ jobs:
             ONLY_ACTIVE_ARCH=NO \
             CODE_SIGN_IDENTITY="-" \
             CODE_SIGN_STYLE=MANUAL \
+            ICON_FILE="$GITHUB_WORKSPACE/DocCompare/AppIcon.icns" \
             build
 
       - name: Package .app
@@ -56,11 +57,22 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release delete v1.0.0 --yes 2>/dev/null || true
-          gh release create v1.0.0 \
+          # 同步更新旧版直链的资产，避免之前拿过链接的用户拿到旧版
+          gh release upload v1.0.0 \
             output/DocCompare-arm64.zip#DocCompare-arm64.zip \
-            --title "DocCompare v1.0.0 (Apple Silicon)" \
+            --clobber 2>/dev/null || true
+
+          gh release delete v1.1.0 --yes 2>/dev/null || true
+          gh release create v1.1.0 \
+            output/DocCompare-arm64.zip#DocCompare-arm64.zip \
+            --title "DocCompare v1.1.0 (Apple Silicon)" \
             --notes "macOS 原生文档对比工具，arm64 原生编译。
+
+          v1.1.0 更新：
+          - 全新界面：应用图标、文件类型图标、统计卡片、拖放引导页
+          - 两个文件拖到窗口任意位置即自动比较
+          - 新增「只看差异」开关，一键隐藏所有相同行
+          - 并排 / 统一视图均加入差异色条与精细高亮
 
           使用方式：
           1. 下载 DocCompare-arm64.zip 并解压

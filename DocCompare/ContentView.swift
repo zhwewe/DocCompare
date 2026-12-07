@@ -33,6 +33,16 @@ extension DocumentType {
         case .unknown: return "questionmark.folder"
         }
     }
+
+    var badgeColor: Color {
+        switch self {
+        case .text:    return .blue
+        case .docx:    return .indigo
+        case .xlsx:    return .green
+        case .pptx:    return .orange
+        case .unknown: return .gray
+        }
+    }
 }
 
 // MARK: - 主视图
@@ -50,60 +60,85 @@ struct ContentView: View {
     @State private var currentDiffIndex = 0
     @State private var importTarget: ImportTarget = .left
     @State private var showImporter = false
+    @State private var isWindowDropTarget = false
+
+    @AppStorage("DocCompare.onlyDifferences") private var onlyDifferences = false
 
     private var comparisonKey: String {
         "\(leftURL?.path ?? "")||\(rightURL?.path ?? "")"
     }
 
+    /// 当前实际展示的行：开启「只看差异」时隐藏所有相同行。
+    private var displayLines: [DiffLine] {
+        guard let diff else { return [] }
+        return onlyDifferences ? diff.lines.filter { $0.type != .equal } : diff.lines
+    }
+
+    /// 差异导航位置 → 展示列表中的索引。
     private var highlightIndex: Int? {
         guard let diff, !diff.changedIndices.isEmpty else { return nil }
-        return diff.changedIndices[currentDiffIndex]
+        let original = diff.changedIndices[currentDiffIndex]
+        guard onlyDifferences else { return original }
+        var visible = 0
+        for (index, line) in diff.lines.enumerated() {
+            if line.type == .equal { continue }
+            if index == original { return visible }
+            visible += 1
+        }
+        return nil
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            toolbar
+            topBar
             Divider()
 
             if let errorMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                    Text(errorMessage)
-                        .font(.system(size: 12))
-                    Spacer()
-                    Button {
-                        self.errorMessage = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                    }
-                    .buttonStyle(.borderless)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .foregroundStyle(.red)
-                .background(Color.red.opacity(0.08))
+                errorBanner(errorMessage)
             }
 
             content
             Divider()
             statusBar
         }
+        .background(Color(nsColor: .windowBackgroundColor))
         .fileImporter(
             isPresented: $showImporter,
             allowedContentTypes: [.item],
-            allowsMultipleSelection: false
+            allowsMultipleSelection: true
         ) { result in
             handleImport(result)
+        }
+        .onDrop(of: [.fileURL], isTargeted: $isWindowDropTarget) { providers in
+            handleGlobalDrop(providers)
         }
         .task(id: comparisonKey) {
             await performComparison()
         }
     }
 
-    // MARK: 工具栏
+    // MARK: 顶部工具栏
 
-    private var toolbar: some View {
-        HStack(spacing: 10) {
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "doc.on.doc.fill")
+                    .font(.system(size: 21))
+                    .foregroundStyle(Color.accentColor)
+                    .symbolRenderingMode(.hierarchical)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("DocCompare")
+                        .font(.system(size: 13, weight: .bold))
+                    Text("文档对比")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 118, alignment: .leading)
+
+            Divider()
+                .frame(height: 30)
+
             FileSlot(
                 title: "左侧文件",
                 url: leftURL,
@@ -115,6 +150,7 @@ struct ContentView: View {
                 onDropURL: { url in
                     _ = url.startAccessingSecurityScopedResource()
                     leftURL = url
+                    errorMessage = nil
                 }
             )
 
@@ -124,8 +160,9 @@ struct ContentView: View {
                 rightURL = oldLeft
             } label: {
                 Image(systemName: "arrow.left.arrow.right")
-                    .font(.system(size: 14))
-                    .frame(width: 26, height: 26)
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .help("交换左右文件")
@@ -142,6 +179,7 @@ struct ContentView: View {
                 onDropURL: { url in
                     _ = url.startAccessingSecurityScopedResource()
                     rightURL = url
+                    errorMessage = nil
                 }
             )
 
@@ -153,7 +191,7 @@ struct ContentView: View {
                 }
             }
             .pickerStyle(.segmented)
-            .frame(width: 176)
+            .frame(width: 164)
             .help("切换对比视图")
 
             Button {
@@ -161,6 +199,8 @@ struct ContentView: View {
             } label: {
                 Label("导出报告", systemImage: "square.and.arrow.up")
             }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
             .disabled(diff == nil)
         }
         .padding(.horizontal, 14)
@@ -174,8 +214,9 @@ struct ContentView: View {
         if isComparing {
             VStack(spacing: 12) {
                 ProgressView()
+                    .controlSize(.large)
                 Text("正在解析并比较文档…")
-                    .font(.caption)
+                    .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -184,24 +225,28 @@ struct ContentView: View {
                 diffToolbar(diff: diff)
                 Divider()
 
-                Group {
-                    switch viewMode {
-                    case .sideBySide:
-                        SideBySideView(
-                            lines: diff.lines,
-                            highlightIndex: highlightIndex,
-                            leftTitle: leftDoc.fileName,
-                            rightTitle: rightDoc.fileName
-                        )
-                    case .unified:
-                        UnifiedView(
-                            lines: diff.lines,
-                            highlightIndex: highlightIndex,
-                            title: "\(leftDoc.fileName) ↔ \(rightDoc.fileName)"
-                        )
+                if diff.changedIndices.isEmpty {
+                    identicalView(diff: diff)
+                } else {
+                    Group {
+                        switch viewMode {
+                        case .sideBySide:
+                            SideBySideView(
+                                lines: displayLines,
+                                highlightIndex: highlightIndex,
+                                leftTitle: leftDoc.fileName,
+                                rightTitle: rightDoc.fileName
+                            )
+                        case .unified:
+                            UnifiedView(
+                                lines: displayLines,
+                                highlightIndex: highlightIndex,
+                                title: "\(leftDoc.fileName) ↔ \(rightDoc.fileName)"
+                            )
+                        }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
             emptyState
@@ -209,97 +254,183 @@ struct ContentView: View {
     }
 
     private func diffToolbar(diff: DiffResult) -> some View {
-        HStack(spacing: 14) {
-            StatBadge(label: "相同", count: diff.stats.equal, color: .secondary)
-            StatBadge(label: "新增", count: diff.stats.added, color: .green)
-            StatBadge(label: "删除", count: diff.stats.removed, color: .red)
-            StatBadge(label: "修改", count: diff.stats.changed, color: .orange)
+        HStack(spacing: 10) {
+            StatChip(label: "相同", count: diff.stats.equal, color: .gray)
+            StatChip(label: "新增", count: diff.stats.added, color: .green)
+            StatChip(label: "删除", count: diff.stats.removed, color: .red)
+            StatChip(label: "修改", count: diff.stats.changed, color: .orange)
 
-            Spacer()
+            Spacer(minLength: 8)
 
-            if diff.changedIndices.isEmpty {
-                Label("两个文档内容完全一致", systemImage: "checkmark.circle.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.green)
-            } else {
+            Toggle(isOn: $onlyDifferences) {
+                Label("只看差异", systemImage: "line.3.horizontal.decrease.circle")
+                    .font(.system(size: 11))
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .help("隐藏内容完全相同的行，聚焦差异")
+
+            Divider()
+                .frame(height: 18)
+
+            HStack(spacing: 4) {
                 Button {
                     moveDifference(-1)
                 } label: {
                     Image(systemName: "chevron.up")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 24, height: 22)
                 }
                 .buttonStyle(.borderless)
-                .help("上一个差异 (⌘↑)")
+                .help("上一个差异")
 
                 Text("\(currentDiffIndex + 1) / \(diff.changedIndices.count)")
-                    .font(.system(size: 12, design: .monospaced))
+                    .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.secondary)
-                    .frame(minWidth: 62)
+                    .frame(minWidth: 54)
 
                 Button {
                     moveDifference(1)
                 } label: {
                     Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 24, height: 22)
                 }
                 .buttonStyle(.borderless)
-                .help("下一个差异 (⌘↓)")
+                .help("下一个差异")
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
+        .padding(.vertical, 7)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
     }
 
+    private func errorBanner(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+            Text(message)
+                .font(.system(size: 12))
+            Spacer()
+            Button {
+                self.errorMessage = nil
+            } label: {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.borderless)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .foregroundStyle(.red)
+        .background(Color.red.opacity(0.09))
+    }
+
+    // MARK: 空状态 / 一致状态
+
     private var emptyState: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "doc.on.doc")
-                .font(.system(size: 54))
-                .foregroundStyle(.secondary.opacity(0.45))
+        VStack(spacing: 16) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 26)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.accentColor.opacity(0.18), Color.accentColor.opacity(0.03)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .frame(width: 122, height: 122)
 
-            Text("文档对比工具")
-                .font(.title2.weight(.semibold))
+                Image(systemName: isWindowDropTarget ? "arrow.down.doc.fill" : "doc.on.doc.fill")
+                    .font(.system(size: 52))
+                    .foregroundStyle(Color.accentColor)
+                    .symbolRenderingMode(.hierarchical)
+                    .scaleEffect(isWindowDropTarget ? 1.08 : 1.0)
+                    .animation(.easeInOut(duration: 0.16), value: isWindowDropTarget)
+            }
 
-            Text("在上方选择，或直接把两个文件拖进来")
-                .font(.subheadline)
+            Text("拖入两个文件，立即开始对比")
+                .font(.system(size: 21, weight: .semibold))
+
+            Text("也可点击上方文件槽选择；两个文件拖到任意位置都会自动比较")
+                .font(.system(size: 12))
                 .foregroundStyle(.secondary)
 
-            VStack(alignment: .leading, spacing: 8) {
-                supportRow(icon: "doc.text", text: "纯文本  txt / md / json / yaml / 代码源文件 …")
-                supportRow(icon: "doc.richtext", text: "Word  docx / docm")
-                supportRow(icon: "tablecells", text: "Excel  xlsx / xlsm")
-                supportRow(icon: "rectangle.on.rectangle.angled", text: "PowerPoint  pptx / pptm")
+            Button {
+                importTarget = .left
+                showImporter = true
+            } label: {
+                Label("选择文件", systemImage: "folder.badge.plus")
             }
-            .padding(16)
-            .background(Color(nsColor: .controlBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .buttonStyle(.borderedProminent)
+            .controlSize(.regular)
+
+            HStack(spacing: 8) {
+                FormatBadge(text: "TXT / MD", color: .blue)
+                FormatBadge(text: "DOCX", color: .indigo)
+                FormatBadge(text: "XLSX", color: .green)
+                FormatBadge(text: "PPTX", color: .orange)
+            }
+            .padding(.top, 6)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(32)
+        .background(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(
+                    isWindowDropTarget ? Color.accentColor : Color(nsColor: .separatorColor),
+                    style: StrokeStyle(lineWidth: isWindowDropTarget ? 2 : 1, dash: [6, 4])
+                )
+                .padding(20)
+        )
+    }
+
+    private func identicalView(diff: DiffResult) -> some View {
+        VStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(Color.green.opacity(0.12))
+                    .frame(width: 96, height: 96)
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 52))
+                    .foregroundStyle(.green)
+            }
+            Text("两个文档内容完全一致")
+                .font(.system(size: 19, weight: .semibold))
+            Text("共比较 \(diff.stats.equal) 行 · 未发现差异")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func supportRow(icon: String, text: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon)
-                .frame(width: 20)
-                .foregroundStyle(Color.accentColor)
-            Text(text)
-                .font(.system(size: 12))
-            Spacer()
-        }
-    }
-
     private var statusBar: some View {
-        HStack {
+        HStack(spacing: 8) {
+            Image(systemName: "doc.text.magnifyingglass")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+
             if let leftDoc, let rightDoc {
-                Text("\(leftDoc.fileName) (\(leftDoc.lines.count) 行)   ↔   \(rightDoc.fileName) (\(rightDoc.lines.count) 行)")
+                Text("\(leftDoc.fileName)  \(leftDoc.lines.count) 行   ↔   \(rightDoc.fileName)  \(rightDoc.lines.count) 行")
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             } else {
                 Text("等待选择文件")
             }
+
             Spacer()
-            Text("DocCompare · Apple Silicon 原生")
+
+            if let diff, !diff.changedIndices.isEmpty {
+                Text("\(diff.changedIndices.count) 处差异")
+                    .foregroundStyle(Color.accentColor)
+                Text("·")
+                    .foregroundStyle(.secondary)
+            }
+            Text("DocCompare v1.1 · Apple Silicon 原生")
+                .foregroundStyle(.secondary)
         }
         .font(.system(size: 10))
         .foregroundStyle(.secondary)
         .padding(.horizontal, 14)
-        .padding(.vertical, 5)
+        .padding(.vertical, 6)
     }
 
     // MARK: 行为
@@ -307,16 +438,65 @@ struct ContentView: View {
     private func handleImport(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
-            guard let url = urls.first else { return }
-            _ = url.startAccessingSecurityScopedResource()
-            switch importTarget {
-            case .left:  leftURL = url
-            case .right: rightURL = url
+            if urls.count >= 2 {
+                applyDroppedURLs(urls)
+            } else if let url = urls.first {
+                _ = url.startAccessingSecurityScopedResource()
+                switch importTarget {
+                case .left:  leftURL = url
+                case .right: rightURL = url
+                }
+                errorMessage = nil
             }
-            errorMessage = nil
         case .failure(let error):
             errorMessage = error.localizedDescription
         }
+    }
+
+    /// 支持一次拖入两个（或更多）文件：前两个自动分配左右并触发比较。
+    private func handleGlobalDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard !providers.isEmpty else { return false }
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var urls: [URL] = []
+
+        for provider in providers {
+            group.enter()
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                if let data = item as? Data,
+                   let url = URL(dataRepresentation: data, relativeTo: nil) {
+                    lock.lock()
+                    urls.append(url)
+                    lock.unlock()
+                }
+                group.leave()
+            }
+        }
+
+        group.notify(queue: .main) {
+            self.applyDroppedURLs(urls)
+        }
+        return true
+    }
+
+    private func applyDroppedURLs(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        urls.forEach { _ = $0.startAccessingSecurityScopedResource() }
+
+        if urls.count >= 2 {
+            leftURL = urls[0]
+            rightURL = urls[1]
+        } else {
+            let url = urls[0]
+            if leftURL == nil {
+                leftURL = url
+            } else if rightURL == nil {
+                rightURL = url
+            } else {
+                rightURL = url
+            }
+        }
+        errorMessage = nil
     }
 
     @MainActor
@@ -365,7 +545,8 @@ struct ContentView: View {
         let html = HTMLExporter.generate(
             diff: diff,
             leftName: leftDoc.fileName,
-            rightName: rightDoc.fileName
+            rightName: rightDoc.fileName,
+            onlyDifferences: onlyDifferences
         )
 
         let panel = NSSavePanel()
@@ -391,7 +572,7 @@ struct ContentView: View {
     }
 }
 
-// MARK: - 文件槽（可拖拽）
+// MARK: - 界面组件
 
 private struct FileSlot: View {
     let title: String
@@ -405,16 +586,21 @@ private struct FileSlot: View {
     var body: some View {
         Button(action: onSelect) {
             HStack(spacing: 9) {
-                Image(systemName: document?.type.iconName ?? "doc.badge.plus")
-                    .font(.system(size: 20))
-                    .foregroundStyle(document == nil ? Color.secondary : Color.accentColor)
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill((document?.type.badgeColor ?? Color.secondary).opacity(0.15))
+                        .frame(width: 34, height: 34)
+                    Image(systemName: document?.type.iconName ?? "doc.badge.plus")
+                        .font(.system(size: 16))
+                        .foregroundStyle(document?.type.badgeColor ?? Color.secondary)
+                }
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(url?.lastPathComponent ?? title)
                         .font(.system(size: 12, weight: .medium))
                         .lineLimit(1)
                         .truncationMode(.middle)
-                        .frame(maxWidth: 168, alignment: .leading)
+                        .frame(maxWidth: 176, alignment: .leading)
 
                     if let document {
                         Text("\(document.lines.count) 行 · \(document.type.displayName)")
@@ -427,22 +613,23 @@ private struct FileSlot: View {
                     }
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 9)
             .padding(.vertical, 6)
-            .frame(width: 226, height: 48, alignment: .leading)
+            .frame(width: 240, height: 50, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 8)
+                RoundedRectangle(cornerRadius: 9)
                     .fill(isTargeted
-                          ? Color.accentColor.opacity(0.16)
+                          ? Color.accentColor.opacity(0.14)
                           : Color(nsColor: .controlBackgroundColor))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8)
+                RoundedRectangle(cornerRadius: 9)
                     .stroke(isTargeted
                             ? Color.accentColor
-                            : Color(nsColor: .separatorColor).opacity(0.55),
+                            : Color(nsColor: .separatorColor).opacity(0.5),
                             lineWidth: isTargeted ? 2 : 1)
             )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onDrop(of: [.fileURL], isTargeted: $isTargeted) { providers in
@@ -459,7 +646,7 @@ private struct FileSlot: View {
     }
 }
 
-private struct StatBadge: View {
+private struct StatChip: View {
     let label: String
     let count: Int
     let color: Color
@@ -468,22 +655,46 @@ private struct StatBadge: View {
         HStack(spacing: 5) {
             Circle()
                 .fill(color)
-                .frame(width: 7, height: 7)
-            Text("\(label) \(count)")
-                .font(.system(size: 11))
+                .frame(width: 6, height: 6)
+            Text(label)
+                .font(.system(size: 10))
                 .foregroundStyle(.secondary)
+            Text("\(count)")
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundStyle(color)
         }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+    }
+}
+
+private struct FormatBadge: View {
+    let text: String
+    let color: Color
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+            .foregroundStyle(color)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 5))
     }
 }
 
 // MARK: - HTML 报告导出
 
 private enum HTMLExporter {
-    static func generate(diff: DiffResult, leftName: String, rightName: String) -> String {
+    static func generate(diff: DiffResult,
+                         leftName: String,
+                         rightName: String,
+                         onlyDifferences: Bool) -> String {
         var rows = ""
-        rows.reserveCapacity(diff.lines.count * 120)
+        let sourceLines = onlyDifferences ? diff.lines.filter { $0.type != .equal } : diff.lines
+        rows.reserveCapacity(sourceLines.count * 120)
 
-        for line in diff.lines {
+        for line in sourceLines {
             let cssClass: String
             switch line.type {
             case .equal:   cssClass = "eq"
@@ -498,6 +709,8 @@ private enum HTMLExporter {
             rows += "<tr class=\"\(cssClass)\"><td class=\"num\">\(leftNo)</td><td>\(leftText)</td>"
                 + "<td class=\"num\">\(rightNo)</td><td>\(rightText)</td></tr>\n"
         }
+
+        let filterNote = onlyDifferences ? "（仅差异）" : ""
 
         return """
         <!DOCTYPE html>
@@ -521,7 +734,7 @@ private enum HTMLExporter {
         </style>
         </head>
         <body>
-        <h1>DocCompare 对比报告</h1>
+        <h1>DocCompare 对比报告 \(filterNote)</h1>
         <div class="meta">\(escape(leftName)) &nbsp;↔&nbsp; \(escape(rightName))</div>
         <div class="stats">
           <span>相同 \(diff.stats.equal)</span>
