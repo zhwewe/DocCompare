@@ -13,6 +13,7 @@
 		DC0000000000000000000034 /* DiffEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC0000000000000000000024 /* DiffEngine.swift */; };
 		DC0000000000000000000035 /* SideBySideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC0000000000000000000025 /* SideBySideView.swift */; };
 		DC0000000000000000000036 /* UnifiedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC0000000000000000000026 /* UnifiedView.swift */; };
+		DC0000000000000000000037 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = DC0000000000000000000027 /* AppIcon.icns */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -23,6 +24,7 @@
 		DC0000000000000000000024 /* DiffEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffEngine.swift; sourceTree = "<group>"; };
 		DC0000000000000000000025 /* SideBySideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SideBySideView.swift; sourceTree = "<group>"; };
 		DC0000000000000000000026 /* UnifiedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnifiedView.swift; sourceTree = "<group>"; };
+		DC0000000000000000000027 /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = AppIcon.icns; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -53,6 +55,7 @@
 				DC0000000000000000000024 /* DiffEngine.swift */,
 				DC0000000000000000000025 /* SideBySideView.swift */,
 				DC0000000000000000000026 /* UnifiedView.swift */,
+				DC0000000000000000000027 /* AppIcon.icns */,
 			);
 			path = DocCompare;
 			sourceTree = "<group>";
@@ -123,6 +126,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				DC0000000000000000000037 /* AppIcon.icns in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -270,7 +274,6 @@
 				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = YES;
-				ICON_FILE = DocCompare/AppIcon.icns;
 				INFOPLIST_KEY_CFBundleDisplayName = DocCompare;
 				INFOPLIST_KEY_CFBundleIconFile = AppIcon.icns;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
@@ -294,7 +297,6 @@
 				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = YES;
-				ICON_FILE = DocCompare/AppIcon.icns;
 				INFOPLIST_KEY_CFBundleDisplayName = DocCompare;
 				INFOPLIST_KEY_CFBundleIconFile = AppIcon.icns;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";

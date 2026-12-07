@@ -7,7 +7,7 @@ import struct
 import zlib
 
 SIZE = 1024
-OUT_DIR = os.path.dirname(os.path.abspath(__file__))
+OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'DocCompare')
 
 # ---------- tiny raster canvas ----------
 
