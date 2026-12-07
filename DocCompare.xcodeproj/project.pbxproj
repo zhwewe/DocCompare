@@ -274,6 +274,7 @@
 				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = YES;
+				ICON_FILE = DocCompare/AppIcon.icns;
 				INFOPLIST_KEY_CFBundleDisplayName = DocCompare;
 				INFOPLIST_KEY_CFBundleIconFile = AppIcon.icns;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
@@ -297,6 +298,7 @@
 				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = YES;
+				ICON_FILE = DocCompare/AppIcon.icns;
 				INFOPLIST_KEY_CFBundleDisplayName = DocCompare;
 				INFOPLIST_KEY_CFBundleIconFile = AppIcon.icns;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
