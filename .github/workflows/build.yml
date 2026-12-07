@@ -1,0 +1,77 @@
+name: Build DocCompare (macOS arm64)
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build .app
+    # GitHub 托管的 macOS runner（Apple Silicon / arm64），Xcode 预装
+    runs-on: macos-15
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode.app
+
+      - name: Build (Release, arm64)
+        run: |
+          xcodebuild \
+            -project DocCompare.xcodeproj \
+            -scheme DocCompare \
+            -configuration Release \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGN_STYLE=MANUAL \
+            build
+
+      - name: Package .app
+        run: |
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release/DocCompare.app"
+          test -d "$APP" || { echo "::error::App bundle not found"; exit 1; }
+          mkdir -p output
+          ditto -c -k --sequesterRsrc --keepParent "$APP" output/DocCompare-arm64.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DocCompare-arm64
+          path: output/DocCompare-arm64.zip
+          retention-days: 30
+
+      - name: Publish Release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete v1.0.0 --yes 2>/dev/null || true
+          gh release create v1.0.0 \
+            output/DocCompare-arm64.zip#DocCompare-arm64.zip \
+            --title "DocCompare v1.0.0 (Apple Silicon)" \
+            --notes "macOS 原生文档对比工具，arm64 原生编译。
+
+          使用方式：
+          1. 下载 DocCompare-arm64.zip 并解压
+          2. 把 DocCompare.app 拖到「应用程序」
+          3. 终端执行解除隔离：xattr -cr /Applications/DocCompare.app
+          4. 右键 → 打开（首次）
+
+          支持 txt/md/代码源文件，以及 docx/xlsx/pptx。"
+
+      - name: Build summary
+        run: |
+          echo "### ✅ 构建成功" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "前往 Releases 下载 DocCompare-arm64.zip（公开直链，无需登录）。" >> "$GITHUB_STEP_SUMMARY"
