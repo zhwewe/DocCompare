@@ -43,11 +43,11 @@ jobs:
           test -d "$APP" || { echo "::error::App bundle not found"; exit 1; }
 
           # Ensure the icon metadata is present (Xcode may skip CFBundleIconFile)
-          if [ -f "$APP/Contents/Resources/AppIcon.icns" ]; then
-            /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon.icns" "$APP/Contents/Info.plist" 2>/dev/null || \
-            /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile AppIcon.icns" "$APP/Contents/Info.plist"
-            codesign --force --deep --sign - "$APP"
-          fi
+          mkdir -p "$APP/Contents/Resources"
+          cp -f DocCompare/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon.icns" "$APP/Contents/Info.plist" 2>/dev/null || \
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile AppIcon.icns" "$APP/Contents/Info.plist"
+          codesign --force --deep --sign - "$APP"
 
           mkdir -p output
           ditto -c -k --sequesterRsrc --keepParent "$APP" output/DocCompare-arm64.zip
