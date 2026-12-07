@@ -441,7 +441,7 @@ struct ContentView: View {
                 Text("·")
                     .foregroundStyle(.secondary)
             }
-            Text("DocCompare v1.3 · Apple Silicon 原生")
+            Text("DocCompare v1.4 · Apple Silicon 原生")
                 .foregroundStyle(.secondary)
         }
         .font(.system(size: 10))

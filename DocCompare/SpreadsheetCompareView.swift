@@ -1,8 +1,26 @@
 import SwiftUI
 
-private let rowHeight: CGFloat = 22
-private let gutterWidth: CGFloat = 42
+private let rowHeight: CGFloat = 24
+private let gutterWidth: CGFloat = 46
 private let panelCorner: CGFloat = 8
+
+/// 语义配色：旧值红系、新值绿系、差异列橙系
+private enum Palette {
+    static let old = Color(red: 0.86, green: 0.23, blue: 0.18)
+    static let new = Color(red: 0.09, green: 0.60, blue: 0.28)
+    static let oldText = Color(red: 0.68, green: 0.11, blue: 0.09)
+    static let newText = Color(red: 0.05, green: 0.38, blue: 0.17)
+    static let dirty = Color(red: 0.92, green: 0.55, blue: 0.10)
+    static let formula = Color(red: 0.24, green: 0.50, blue: 0.92)
+    static let typeChange = Color(red: 0.58, green: 0.34, blue: 0.85)
+    static let sameText = Color.primary.opacity(0.66)
+}
+
+/// 参与渲染的列：id 为对齐后列序号（对应 DisplayRow 中 cells 的下标）
+private struct VisibleColumn: Identifiable {
+    let id: Int
+    let info: ColumnInfo
+}
 
 struct SpreadsheetCompareView: View {
     let diff: WorkbookDiff
@@ -13,6 +31,7 @@ struct SpreadsheetCompareView: View {
     @State private var showPairingEditor = false
     @State private var manualPairs: [String: String] = [:]
     @AppStorage("DocCompare.onlyDifferences") private var onlyDifferences = false
+    @AppStorage("DocCompare.onlyDiffColumns") private var onlyDiffColumns = true
 
     private var selectedPair: SheetPair? {
         diff.pairs.first { $0.id == selectedPairID } ?? diff.pairs.first
@@ -23,10 +42,29 @@ struct SpreadsheetCompareView: View {
         return onlyDifferences ? pair.rows.filter { $0.hasDiff } : pair.rows
     }
 
-    private var highlightedRowID: UUID? {
+    private var visibleColumns: [VisibleColumn] {
+        guard let pair = selectedPair else { return [] }
+        let all = pair.columns
+        guard onlyDiffColumns, !pair.diffColumnFocus.isEmpty else {
+            return all.indices.map { VisibleColumn(id: $0, info: all[$0]) }
+        }
+        return pair.diffColumnFocus
+            .filter { $0 >= 0 && $0 < all.count }
+            .map { VisibleColumn(id: $0, info: all[$0]) }
+    }
+
+    private var hiddenColumnCount: Int {
+        guard let pair = selectedPair else { return 0 }
+        return max(0, pair.columns.count - visibleColumns.count)
+    }
+
+    private var currentDiffTarget: CellDiff? {
         guard let pair = selectedPair, !pair.diffs.isEmpty else { return nil }
-        let target = pair.diffs[min(currentDiffIndex, pair.diffs.count - 1)]
-        return displayRows.first { $0.index == target.row }?.id
+        return pair.diffs[min(currentDiffIndex, pair.diffs.count - 1)]
+    }
+
+    private var focusRowIndex: Int? {
+        currentDiffTarget?.row
     }
 
     private var leftSheetNames: [String] {
@@ -86,7 +124,9 @@ struct SpreadsheetCompareView: View {
                                         .font(.system(size: 11, weight: .medium))
                                         .lineLimit(1)
                                         .truncationMode(.middle)
-                                    Text("\(pair.kind.label) · \(pair.diffCount) 处差异")
+                                    Text(pair.diffCount == 0
+                                         ? "\(pair.kind.label) · 一致"
+                                         : "\(pair.kind.label) · \(pair.diffRowCount) 行 / \(pair.diffCount) 处")
                                         .font(.system(size: 9))
                                         .foregroundStyle(.secondary)
                                 }
@@ -119,8 +159,8 @@ struct SpreadsheetCompareView: View {
 
     private func statusColor(_ pair: SheetPair) -> Color {
         if pair.kind == .onlyLeft || pair.kind == .onlyRight { return .gray }
-        if pair.kind == .renamed { return .blue }
-        return pair.diffCount == 0 ? .green : .orange
+        if pair.kind == .renamed { return Palette.formula }
+        return pair.diffCount == 0 ? Color.green : Palette.dirty
     }
 
     private var pairingEditor: some View {
@@ -173,37 +213,42 @@ struct SpreadsheetCompareView: View {
                 Divider()
 
                 if pair.rows.isEmpty {
-                    VStack(spacing: 10) {
-                        Image(systemName: "tablecells")
-                            .font(.system(size: 38))
-                            .foregroundStyle(.secondary.opacity(0.5))
-                        Text(pair.kind == .onlyLeft || pair.kind == .onlyRight
-                             ? "此工作表仅存在于一侧" : "此工作表为空")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    emptyHint(pair)
+                } else if visibleColumns.isEmpty {
+                    emptyHint(pair)
                 } else {
                     gridView(pair: pair)
                     Divider()
                     differenceList(pair: pair)
                 }
             } else {
-                VStack(spacing: 10) {
-                    Image(systemName: "tablecells")
-                        .font(.system(size: 38))
-                        .foregroundStyle(.secondary.opacity(0.5))
-                    Text("工作簿中没有工作表")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                emptyHint(nil)
             }
         }
     }
 
+    private func emptyHint(_ pair: SheetPair?) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: pair == nil ? "tablecells" : "rectangle.split.2x1")
+                .font(.system(size: 38))
+                .foregroundStyle(.secondary.opacity(0.5))
+            Text(emptyText(pair))
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func emptyText(_ pair: SheetPair?) -> String {
+        guard let pair else { return "工作簿中没有工作表" }
+        if pair.diffCount == 0 { return "两张表完全一致" }
+        if pair.rows.isEmpty { return "此工作表为空" }
+        if pair.kind == .onlyLeft || pair.kind == .onlyRight { return "此工作表仅存在于一侧" }
+        return "没有需要展示的列"
+    }
+
     private func sheetToolbar(pair: SheetPair) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Image(systemName: pair.kind == .onlyLeft || pair.kind == .onlyRight
                   ? "exclamationmark.triangle" : "tablecells")
                 .font(.system(size: 12))
@@ -214,12 +259,21 @@ struct SpreadsheetCompareView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
 
-            Text(pair.matchedBy)
-                .font(.system(size: 9))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 5)
+            if pair.diffCount > 0 {
+                HStack(spacing: 4) {
+                    Text("\(pair.diffRowCount) 行")
+                    Rectangle().fill(Color.secondary.opacity(0.35)).frame(width: 1, height: 9)
+                    Text("\(pair.diffColumnCount) 列")
+                    Rectangle().fill(Color.secondary.opacity(0.35)).frame(width: 1, height: 9)
+                    Text("\(pair.diffCount) 格")
+                }
+                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                .foregroundStyle(Palette.dirty)
+                .padding(.horizontal, 6)
                 .padding(.vertical, 2)
-                .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 4))
+                .background(Palette.dirty.opacity(0.13), in: RoundedRectangle(cornerRadius: 4))
+                .help("该工作表有差异的行数 / 列数 / 单元格数")
+            }
 
             if pair.hiddenRowCount > 0 || pair.hiddenColumnCount > 0 {
                 HStack(spacing: 3) {
@@ -234,10 +288,26 @@ struct SpreadsheetCompareView: View {
                 .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
+
+            Toggle(isOn: $onlyDiffColumns) {
+                Text("只看差异列")
+                    .font(.system(size: 11))
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .help("仅显示有差异的列，并保留左右各一列上下文")
+
+            if hiddenColumnCount > 0 {
+                Text("收起 \(hiddenColumnCount) 列")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary)
+            }
+
+            Divider().frame(height: 18)
 
             Toggle(isOn: $onlyDifferences) {
-                Label("只看差异", systemImage: "line.3.horizontal.decrease.circle")
+                Text("只看差异行")
                     .font(.system(size: 11))
             }
             .toggleStyle(.switch)
@@ -287,95 +357,114 @@ struct SpreadsheetCompareView: View {
     // MARK: - 配色
 
     private func accent(_ side: DiffSide) -> Color {
-        side == .left
-            ? Color(red: 0.24, green: 0.50, blue: 0.92)
-            : Color(red: 0.58, green: 0.34, blue: 0.85)
+        side == .left ? Palette.formula : Palette.typeChange
     }
 
-    /// 单元格底色：左侧统一红系（旧值），右侧统一绿系（新值）
-    private func cellTint(_ kinds: [CellChangeKind], side: DiffSide) -> Color {
+    /// 差异单元格底色：左红右绿，相同单元格保持透明
+    private func cellFill(_ kinds: [CellChangeKind], side: DiffSide) -> Color {
         guard !kinds.isEmpty else { return .clear }
         if kinds.contains(.addedRow) {
-            return side == .right ? Color.green.opacity(0.16) : .clear
+            return side == .right ? Palette.new.opacity(0.17) : .clear
         }
         if kinds.contains(.removedRow) {
-            return side == .left ? Color.red.opacity(0.16) : .clear
+            return side == .left ? Palette.old.opacity(0.17) : .clear
         }
-        return side == .left ? Color.red.opacity(0.12) : Color.green.opacity(0.15)
+        return side == .left ? Palette.old.opacity(0.16) : Palette.new.opacity(0.18)
+    }
+
+    /// 差异单元格描边：强化边界，让其在整行中"跳出来"
+    private func cellBorder(_ kinds: [CellChangeKind], side: DiffSide) -> Color {
+        guard !kinds.isEmpty else { return .clear }
+        if kinds.contains(.addedRow) { return side == .right ? Palette.new.opacity(0.75) : .clear }
+        if kinds.contains(.removedRow) { return side == .left ? Palette.old.opacity(0.75) : .clear }
+        return side == .left ? Palette.old.opacity(0.62) : Palette.new.opacity(0.62)
+    }
+
+    private func cellTextColor(_ kinds: [CellChangeKind], side: DiffSide, empty: Bool) -> Color {
+        if !kinds.isEmpty {
+            return side == .left ? Palette.oldText : Palette.newText
+        }
+        return empty ? Color.secondary.opacity(0.32) : Palette.sameText
     }
 
     /// 行首色条：按最显著的变更类型
     private func markerColor(_ kind: CellChangeKind?, side: DiffSide) -> Color {
         guard let kind else { return .clear }
         switch kind {
-        case .value:      return .orange
-        case .formula:    return .blue
-        case .typeChange: return .purple
-        case .addedRow:   return side == .right ? .green : .clear
-        case .removedRow: return side == .left ? .red : .clear
+        case .value:      return Palette.dirty
+        case .formula:    return Palette.formula
+        case .typeChange: return Palette.typeChange
+        case .addedRow:   return side == .right ? Palette.new : .clear
+        case .removedRow: return side == .left ? Palette.old : .clear
         }
     }
 
     private func kindColor(_ kind: CellChangeKind?) -> Color {
         switch kind {
-        case .value?:      return .orange
-        case .formula?:    return .blue
-        case .typeChange?: return .purple
-        case .addedRow?:   return .green
-        case .removedRow?: return .red
+        case .value?:      return Palette.dirty
+        case .formula?:    return Palette.formula
+        case .typeChange?: return Palette.typeChange
+        case .addedRow?:   return Palette.new
+        case .removedRow?: return Palette.old
         default:           return .gray
         }
     }
 
     // MARK: - 网格
 
-    private func panelWidth(_ pair: SheetPair) -> CGFloat {
-        let cells = pair.columns.reduce(0.0) { $0 + $1.width }
-        return gutterWidth + 1 + CGFloat(cells)
+    private func panelWidth(_ columns: [VisibleColumn]) -> CGFloat {
+        let cells = columns.reduce(0.0) { $0 + $1.info.width }
+        return gutterWidth + 3 + CGFloat(cells)
     }
 
     private func gridView(pair: SheetPair) -> some View {
-        ScrollViewReader { proxy in
+        let columns = visibleColumns
+        return ScrollViewReader { proxy in
             ScrollView([.horizontal, .vertical]) {
                 HStack(alignment: .top, spacing: 14) {
-                    sheetPanel(pair: pair, side: .left)
-                    sheetPanel(pair: pair, side: .right)
+                    sheetPanel(pair: pair, side: .left, columns: columns)
+                    sheetPanel(pair: pair, side: .right, columns: columns)
                 }
                 .padding(12)
             }
             .background(Color(nsColor: .underPageBackgroundColor))
-            .onChange(of: highlightedRowID) { newID in
-                guard let newID else { return }
+            .onChange(of: currentDiffIndex) { _ in
+                guard let target = currentDiffTarget else { return }
+                let identifier = cellIdentifier(row: target.row, col: target.col)
                 withAnimation(.easeInOut(duration: 0.18)) {
-                    proxy.scrollTo(newID, anchor: .center)
+                    proxy.scrollTo(identifier, anchor: .center)
                 }
             }
         }
     }
 
-    private func sheetPanel(pair: SheetPair, side: DiffSide) -> some View {
+    private func cellIdentifier(row: Int, col: Int) -> String {
+        "cell-\(row)-\(col)"
+    }
+
+    private func sheetPanel(pair: SheetPair, side: DiffSide, columns: [VisibleColumn]) -> some View {
         VStack(spacing: 0) {
             panelHeader(pair: pair, side: side)
-            columnHeaderRow(pair: pair, side: side)
+            columnHeaderRow(pair: pair, side: side, columns: columns)
             Divider()
 
             LazyVStack(spacing: 0) {
                 ForEach(Array(displayRows.enumerated()), id: \.element.id) { offset, row in
                     if side == .left {
-                        gridRow(row: row, offset: offset, pair: pair, side: side)
+                        gridRow(row: row, offset: offset, side: side, columns: columns)
                             .id(row.id)
                     } else {
-                        gridRow(row: row, offset: offset, pair: pair, side: side)
+                        gridRow(row: row, offset: offset, side: side, columns: columns)
                     }
                 }
             }
         }
-        .frame(width: panelWidth(pair), alignment: .topLeading)
+        .frame(width: panelWidth(columns), alignment: .topLeading)
         .background(Color(nsColor: .textBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: panelCorner, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: panelCorner, style: .continuous)
-                .strokeBorder(accent(side).opacity(0.40), lineWidth: 1)
+                .strokeBorder(accent(side).opacity(0.42), lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(0.10), radius: 2, y: 1)
     }
@@ -414,7 +503,7 @@ struct SpreadsheetCompareView: View {
         .background(accent(side).opacity(0.08))
     }
 
-    private func columnHeaderRow(pair: SheetPair, side: DiffSide) -> some View {
+    private func columnHeaderRow(pair: SheetPair, side: DiffSide, columns: [VisibleColumn]) -> some View {
         HStack(spacing: 0) {
             Text("行")
                 .font(.system(size: 8))
@@ -423,8 +512,8 @@ struct SpreadsheetCompareView: View {
                 .padding(.trailing, 6)
                 .background(Color(nsColor: .controlBackgroundColor).opacity(0.9))
 
-            ForEach(Array(pair.columns.enumerated()), id: \.offset) { _, column in
-                columnHeaderCell(column: column, side: side)
+            ForEach(columns) { entry in
+                columnHeaderCell(column: entry.info, side: side)
             }
         }
         .frame(height: 24)
@@ -435,21 +524,43 @@ struct SpreadsheetCompareView: View {
         let index = side == .left ? column.leftIndex : column.rightIndex
         let title = side == .left ? column.leftTitle : column.rightTitle
         let missing = index == nil
+        let dirty = column.hasDiff
         return HStack(spacing: 3) {
             Text(SpreadsheetEngine.columnName(index))
-                .font(.system(size: 8, weight: .semibold))
-                .foregroundStyle(missing ? Color.secondary.opacity(0.4) : accent(side).opacity(0.75))
-                .frame(width: 11, alignment: .leading)
+                .font(.system(size: 8, weight: .bold, design: .monospaced))
+                .foregroundStyle(missing
+                                 ? Color.secondary.opacity(0.35)
+                                 : (dirty ? Palette.dirty : accent(side).opacity(0.72)))
+
             Text(missing ? "" : title)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 10, weight: dirty ? .bold : .semibold))
+                .foregroundStyle(dirty ? Color.primary : Color.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
+
             Spacer(minLength: 0)
+
+            if dirty {
+                Text("\(column.diffCount)")
+                    .font(.system(size: 8, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 3.5)
+                    .padding(.vertical, 0.5)
+                    .background(Palette.dirty, in: Capsule())
+            }
         }
         .padding(.horizontal, 5)
         .frame(width: CGFloat(column.width), height: 24, alignment: .leading)
-        .background(missing ? Color.secondary.opacity(0.08) : Color.clear)
+        .background(missing
+                    ? Color.secondary.opacity(0.08)
+                    : (dirty ? Palette.dirty.opacity(0.10) : Color.clear))
+        .overlay(alignment: .bottom) {
+            if dirty {
+                Rectangle()
+                    .fill(Palette.dirty.opacity(0.70))
+                    .frame(height: 2)
+            }
+        }
         .overlay(alignment: .trailing) {
             Rectangle()
                 .fill(Color.secondary.opacity(0.18))
@@ -457,61 +568,95 @@ struct SpreadsheetCompareView: View {
         }
     }
 
-    private func gridRow(row: DisplayRow, offset: Int, pair: SheetPair, side: DiffSide) -> some View {
-        let cells = side == .left ? row.leftCells : row.rightCells
+    private func gridRow(row: DisplayRow, offset: Int, side: DiffSide, columns: [VisibleColumn]) -> some View {
         let number = side == .left ? row.leftNumber : row.rightNumber
+        let focused = row.index == focusRowIndex
         return HStack(spacing: 0) {
             Rectangle()
                 .fill(markerColor(row.marker, side: side))
-                .frame(width: 3)
+                .frame(width: focused ? 4 : 3)
 
             Text(number.map { String($0) } ?? "")
-                .font(.system(size: 9, weight: row.hasDiff ? .semibold : .regular, design: .monospaced))
+                .font(.system(size: 9, weight: row.hasDiff ? .bold : .regular, design: .monospaced))
                 .foregroundStyle(number == nil
-                                 ? Color.secondary.opacity(0.35)
-                                 : (row.hasDiff ? accent(side) : Color.secondary))
+                                 ? Color.secondary.opacity(0.30)
+                                 : (row.hasDiff ? accent(side) : Color.secondary.opacity(0.75)))
                 .frame(width: gutterWidth - 3, height: rowHeight, alignment: .trailing)
                 .padding(.trailing, 6)
                 .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
 
-            ForEach(Array(cells.enumerated()), id: \.offset) { colIndex, item in
-                if colIndex < pair.columns.count {
-                    cellView(item: item,
-                             column: pair.columns[colIndex],
-                             side: side,
-                             zebra: offset % 2 == 1)
-                }
+            ForEach(columns) { entry in
+                cellFor(row: row,
+                        entry: entry,
+                        side: side,
+                        zebra: offset % 2 == 1,
+                        focused: focused)
             }
         }
         .frame(height: rowHeight)
+        .background(focused ? accent(side).opacity(0.07) : Color.clear)
+    }
+
+    @ViewBuilder
+    private func cellFor(row: DisplayRow,
+                         entry: VisibleColumn,
+                         side: DiffSide,
+                         zebra: Bool,
+                         focused: Bool) -> some View {
+        let cells = side == .left ? row.leftCells : row.rightCells
+        if entry.id >= 0 && entry.id < cells.count {
+            if side == .left {
+                cellView(item: cells[entry.id],
+                         column: entry.info,
+                         side: side,
+                         zebra: zebra,
+                         focused: focused)
+                    .id(cellIdentifier(row: row.index, col: entry.id))
+            } else {
+                cellView(item: cells[entry.id],
+                         column: entry.info,
+                         side: side,
+                         zebra: zebra,
+                         focused: focused)
+            }
+        }
     }
 
     private func cellView(item: DisplayCell,
                           column: ColumnInfo,
                           side: DiffSide,
-                          zebra: Bool) -> some View {
-        Text(item.cell.displayText)
-            .font(.system(size: 10.5, design: .monospaced))
+                          zebra: Bool,
+                          focused: Bool) -> some View {
+        let hasDiff = !item.kinds.isEmpty
+        let fill = cellFill(item.kinds, side: side)
+        let border = cellBorder(item.kinds, side: side)
+        let textColor = cellTextColor(item.kinds, side: side, empty: item.cell.isReallyEmpty)
+        return Text(item.cell.displayText)
+            .font(.system(size: 10.5, weight: hasDiff ? .semibold : .regular, design: .monospaced))
             .lineLimit(1)
             .truncationMode(.tail)
-            .foregroundStyle(item.cell.isReallyEmpty
-                             ? Color.secondary.opacity(0.35)
-                             : (item.kinds.isEmpty ? Color.primary : Color.primary.opacity(0.95)))
+            .foregroundStyle(textColor)
             .padding(.horizontal, 5)
             .frame(width: CGFloat(column.width), height: rowHeight, alignment: .leading)
-            .background(zebra ? Color.primary.opacity(0.028) : Color.clear)
-            .background(cellTint(item.kinds, side: side))
+            .background(zebra ? Color.primary.opacity(0.022) : Color.clear)
+            .background(fill)
+            .overlay {
+                if hasDiff {
+                    Rectangle()
+                        .strokeBorder(border, lineWidth: focused ? 1.6 : 1)
+                }
+            }
             .overlay(alignment: .trailing) {
                 Rectangle()
-                    .fill(Color.secondary.opacity(0.14))
+                    .fill(Color.secondary.opacity(0.12))
                     .frame(width: 1)
             }
-            .help(item.kinds.isEmpty
-                  ? item.cell.displayText
-                  : "\(item.kinds.map { $0.label }.joined(separator: " / "))\n\(item.cell.displayText)")
+            .help(hasDiff
+                  ? "\(item.kinds.map { $0.label }.joined(separator: " / "))\n\(item.cell.displayText)"
+                  : item.cell.displayText)
     }
 
-    // MARK: - 差异清单
+    // MARK: - 差异清单（同一行的差异合并为一条）
 
     private func differenceList(pair: SheetPair) -> some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -519,24 +664,24 @@ struct SpreadsheetCompareView: View {
                 Image(systemName: "list.bullet")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
-                Text("差异清单")
+                Text("差异明细")
                     .font(.system(size: 10, weight: .semibold))
-                Text("\(pair.diffs.count) 项")
+                Text("\(pair.diffRowCount) 行 · \(pair.diffCount) 格")
                     .font(.system(size: 9))
                     .foregroundStyle(.secondary)
 
                 Spacer(minLength: 10)
 
                 HStack(spacing: 9) {
-                    legendDot(.orange, "值")
-                    legendDot(.blue, "公式")
-                    legendDot(.purple, "类型")
-                    legendDot(.green, "新增行")
-                    legendDot(.red, "删除行")
+                    legendDot(Palette.dirty, "值")
+                    legendDot(Palette.formula, "公式")
+                    legendDot(Palette.typeChange, "类型")
+                    legendDot(Palette.new, "新增行")
+                    legendDot(Palette.old, "删除行")
                     Rectangle()
                         .fill(Color.secondary.opacity(0.25))
                         .frame(width: 1, height: 10)
-                    Text("红底 = 原表旧值　绿底 = 新表新值")
+                    Text("每行显示该行所有差异列")
                         .font(.system(size: 9))
                         .foregroundStyle(.secondary)
                 }
@@ -548,54 +693,83 @@ struct SpreadsheetCompareView: View {
 
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(pair.diffs.enumerated()), id: \.element.id) { index, item in
+                    ForEach(pair.rowGroups) { group in
                         Button {
-                            currentDiffIndex = index
+                            currentDiffIndex = group.firstDiffIndex
                         } label: {
-                            HStack(spacing: 6) {
-                                RoundedRectangle(cornerRadius: 1.5)
-                                    .fill(kindColor(item.kinds.first))
-                                    .frame(width: 3, height: 12)
-
-                                Text(item.address)
-                                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                    .frame(width: 56, alignment: .leading)
-
-                                Text(item.kinds.map { $0.label }.joined(separator: " / "))
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 96, alignment: .leading)
-
-                                Text(item.oldText)
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .lineLimit(1)
-                                    .foregroundStyle(.secondary)
-                                    .frame(maxWidth: 180, alignment: .leading)
-
-                                Image(systemName: "arrow.right")
-                                    .font(.system(size: 8))
-                                    .foregroundStyle(.secondary.opacity(0.7))
-
-                                Text(item.newText)
-                                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                    .lineLimit(1)
-                                    .frame(maxWidth: 180, alignment: .leading)
-
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(index == currentDiffIndex
-                                        ? Color.accentColor.opacity(0.12)
-                                        : Color.clear)
-                            .contentShape(Rectangle())
+                            groupRow(group: group)
                         }
                         .buttonStyle(.plain)
                     }
                 }
             }
         }
-        .frame(height: 152)
+        .frame(height: 172)
+    }
+
+    private func groupRow(group: RowDiffGroup) -> some View {
+        let selected = group.firstDiffIndex == currentDiffIndex
+        let shown = Array(group.items.prefix(4))
+        let rest = group.items.count - shown.count
+        return HStack(spacing: 5) {
+            Text("行 \(group.displayNumber)")
+                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                .frame(width: 44, alignment: .leading)
+
+            ForEach(shown) { item in
+                diffChip(item)
+            }
+
+            if rest > 0 {
+                Text("+\(rest)")
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 4))
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 3)
+        .background(selected ? Color.accentColor.opacity(0.10) : Color.clear)
+        .contentShape(Rectangle())
+    }
+
+    private func diffChip(_ item: CellDiff) -> some View {
+        let color = kindColor(item.kinds.first)
+        let letter = SpreadsheetEngine.columnName(item.rightCol ?? item.leftCol)
+        return HStack(spacing: 4) {
+            Text(letter)
+                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                .foregroundStyle(color)
+
+            Text(item.oldText)
+                .font(.system(size: 9, design: .monospaced))
+                .foregroundStyle(Palette.oldText.opacity(0.80))
+                .lineLimit(1)
+                .frame(maxWidth: 92, alignment: .leading)
+
+            Image(systemName: "arrow.right")
+                .font(.system(size: 7, weight: .semibold))
+                .foregroundStyle(.secondary.opacity(0.55))
+
+            Text(item.newText)
+                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                .foregroundStyle(Palette.newText)
+                .lineLimit(1)
+                .frame(maxWidth: 92, alignment: .leading)
+        }
+        .padding(.horizontal, 5)
+        .padding(.vertical, 2)
+        .background(color.opacity(0.07), in: RoundedRectangle(cornerRadius: 4))
+        .overlay(
+            RoundedRectangle(cornerRadius: 4)
+                .strokeBorder(color.opacity(0.30), lineWidth: 0.8)
+        )
+        .help("\(letter) 列 · \(item.kinds.map { $0.label }.joined(separator: " / "))")
     }
 
     private func legendDot(_ color: Color, _ label: String) -> some View {

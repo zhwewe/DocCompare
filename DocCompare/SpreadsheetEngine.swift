@@ -73,16 +73,40 @@ struct DisplayRow: Sendable, Identifiable {
     let marker: CellChangeKind?
 }
 
-/// 一列在对齐后的渲染信息：两侧标题、源列索引与统一列宽。
+/// 一列在对齐后的渲染信息：两侧标题、源列索引、统一列宽与该列差异数。
 struct ColumnInfo: Sendable {
     let leftTitle: String
     let rightTitle: String
     let leftIndex: Int?
     let rightIndex: Int?
     let width: Double
+    /// 该列包含的差异单元格数量，用于列头热度提示
+    let diffCount: Int
 
     var onlyRight: Bool { leftIndex == nil }
     var onlyLeft: Bool { rightIndex == nil }
+    var hasDiff: Bool { diffCount > 0 }
+}
+
+/// 同一显示行内的全部差异单元格聚合，用于「一行一条」的差异清单。
+struct RowDiffGroup: Sendable, Identifiable {
+    let id = UUID()
+    /// 显示行序号（对应 DisplayRow.index）
+    let rowIndex: Int
+    let leftRow: Int?
+    let rightRow: Int?
+    /// 该行首个差异在 SheetPair.diffs 中的下标，供导航使用
+    let firstDiffIndex: Int
+    let items: [CellDiff]
+    /// 差异所在列的字母标识，如 ["C", "E"]
+    let columnLabels: [String]
+    /// 整行级差异（新增行 / 删除行）
+    let isRowLevel: Bool
+
+    /// 列表里展示的行号，优先取右侧（新表）真实行号
+    var displayNumber: Int {
+        (rightRow ?? leftRow ?? rowIndex) + 1
+    }
 }
 
 enum SheetPairKind: String, Sendable {
@@ -110,11 +134,17 @@ struct SheetPair: Sendable, Identifiable {
     let columns: [ColumnInfo]
     let rows: [DisplayRow]
     let diffs: [CellDiff]
+    /// 按显示行聚合后的差异（同一行的多个差异单元格合并为一条）
+    let rowGroups: [RowDiffGroup]
+    /// 「只看差异列」时保留的列序号（差异列 + 左右各一列上下文），升序
+    let diffColumnFocus: [Int]
     /// 被裁掉的稀疏空白行/列数量，用于界面提示
     let hiddenRowCount: Int
     let hiddenColumnCount: Int
 
     var diffCount: Int { diffs.count }
+    var diffRowCount: Int { rowGroups.count }
+    var diffColumnCount: Int { columns.filter { $0.hasDiff }.count }
     var title: String {
         switch kind {
         case .paired:   return leftName
@@ -421,7 +451,8 @@ enum SpreadsheetEngine {
                                    leftCol: leftCol,
                                    rightCol: rightCol,
                                    rows: rowAlignments,
-                                   headerTitles: titles)
+                                   headerTitles: titles),
+                diffCount: 0
             ))
         }
 
@@ -481,6 +512,65 @@ enum SpreadsheetEngine {
             ))
         }
 
+        // 统计每列差异数，供列头热度提示
+        var columnDiffCounts = [Int](repeating: 0, count: columns.count)
+        for item in diffs where item.col >= 0 && item.col < columnDiffCounts.count {
+            columnDiffCounts[item.col] += 1
+        }
+        for index in columns.indices {
+            let info = columns[index]
+            columns[index] = ColumnInfo(
+                leftTitle: info.leftTitle,
+                rightTitle: info.rightTitle,
+                leftIndex: info.leftIndex,
+                rightIndex: info.rightIndex,
+                width: info.width,
+                diffCount: columnDiffCounts[index]
+            )
+        }
+
+        // 同一显示行的多个差异合并为一条，便于「一行看全该行问题」
+        var rowGroups: [RowDiffGroup] = []
+        var start = 0
+        while start < diffs.count {
+            let rowIndex = diffs[start].row
+            var end = start + 1
+            while end < diffs.count && diffs[end].row == rowIndex { end += 1 }
+
+            let bucket = Array(diffs[start..<end])
+            var labels: [String] = []
+            for item in bucket {
+                if item.col >= 0 && item.col < columns.count {
+                    let column = columns[item.col]
+                    labels.append(columnName(column.rightIndex ?? column.leftIndex))
+                } else {
+                    labels.append("?")
+                }
+            }
+            let rowLevel = bucket.contains {
+                $0.kinds.contains(.addedRow) || $0.kinds.contains(.removedRow)
+            }
+            rowGroups.append(RowDiffGroup(
+                rowIndex: rowIndex,
+                leftRow: bucket.first?.leftRow,
+                rightRow: bucket.first?.rightRow,
+                firstDiffIndex: start,
+                items: bucket,
+                columnLabels: labels,
+                isRowLevel: rowLevel
+            ))
+            start = end
+        }
+
+        // 预计算「只看差异列」需要保留的列：差异列 + 左右各一列上下文
+        var focusSet = Set<Int>()
+        for item in diffs {
+            focusSet.insert(item.col)
+            if item.col > 0 { focusSet.insert(item.col - 1) }
+            if item.col + 1 < columns.count { focusSet.insert(item.col + 1) }
+        }
+        let diffColumnFocus = focusSet.filter { $0 >= 0 && $0 < columns.count }.sorted()
+
         return SheetPair(
             kind: kind,
             leftName: left?.name ?? "",
@@ -489,6 +579,8 @@ enum SpreadsheetEngine {
             columns: columns,
             rows: displayRows,
             diffs: diffs,
+            rowGroups: rowGroups,
+            diffColumnFocus: diffColumnFocus,
             hiddenRowCount: hiddenRowCount,
             hiddenColumnCount: hiddenColumnCount
         )
