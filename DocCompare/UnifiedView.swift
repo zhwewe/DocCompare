@@ -33,7 +33,7 @@ struct UnifiedView: View {
                     }
                     .frame(minWidth: 480, alignment: .leading)
                 }
-                .onChange(of: highlightIndex) { _, newIndex in
+                .onChange(of: highlightIndex) { newIndex in
                     guard let newIndex, newIndex < lines.count else { return }
                     withAnimation(.easeInOut(duration: 0.18)) {
                         proxy.scrollTo(lines[newIndex].id, anchor: .center)

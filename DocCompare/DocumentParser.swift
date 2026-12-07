@@ -119,7 +119,8 @@ enum DocumentParser {
     }
 
     private static var gb18030Encoding: String.Encoding {
-        let cfEncoding = CFStringEncoding(kCFStringEncodingGB_18030_2000)
+        // kCFStringEncodingGB_18030_2000 = 0x80000631 (CoreFoundation 常量数值)
+        let cfEncoding = CFStringEncoding(0x80000631)
         return String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cfEncoding))
     }
 

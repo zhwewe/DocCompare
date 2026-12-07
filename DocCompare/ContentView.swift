@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 // MARK: - 辅助类型
 
@@ -278,7 +279,7 @@ struct ContentView: View {
         HStack(spacing: 8) {
             Image(systemName: icon)
                 .frame(width: 20)
-                .foregroundStyle(.accentColor)
+                .foregroundStyle(Color.accentColor)
             Text(text)
                 .font(.system(size: 12))
             Spacer()
@@ -303,9 +304,10 @@ struct ContentView: View {
 
     // MARK: 行为
 
-    private func handleImport(_ result: Result<URL, Error>) {
+    private func handleImport(_ result: Result<[URL], Error>) {
         switch result {
-        case .success(let url):
+        case .success(let urls):
+            guard let url = urls.first else { return }
             _ = url.startAccessingSecurityScopedResource()
             switch importTarget {
             case .left:  leftURL = url

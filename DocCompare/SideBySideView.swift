@@ -35,7 +35,7 @@ struct SideBySideView: View {
                             column(side: .right, width: columnWidth(in: geo))
                         }
                     }
-                    .onChange(of: highlightIndex) { _, newIndex in
+                    .onChange(of: highlightIndex) { newIndex in
                         guard let newIndex, newIndex < lines.count else { return }
                         withAnimation(.easeInOut(duration: 0.18)) {
                             proxy.scrollTo(lines[newIndex].id, anchor: .center)
