@@ -65,21 +65,26 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # 同步更新旧版直链的资产，避免之前拿过链接的用户拿到旧版
-          gh release upload v1.0.0 \
-            output/DocCompare-arm64.zip#DocCompare-arm64.zip \
-            --clobber 2>/dev/null || true
+          for tag in v1.0.0 v1.1.0; do
+            gh release upload "$tag" \
+              output/DocCompare-arm64.zip#DocCompare-arm64.zip \
+              --clobber 2>/dev/null || true
+          done
 
-          gh release delete v1.1.0 --yes 2>/dev/null || true
-          gh release create v1.1.0 \
+          gh release delete v1.2.0 --yes 2>/dev/null || true
+          gh release create v1.2.0 \
             output/DocCompare-arm64.zip#DocCompare-arm64.zip \
-            --title "DocCompare v1.1.0 (Apple Silicon)" \
+            --title "DocCompare v1.2.0 (Apple Silicon)" \
             --notes "macOS 原生文档对比工具，arm64 原生编译。
 
-          v1.1.0 更新：
-          - 全新界面：应用图标、文件类型图标、统计卡片、拖放引导页
-          - 两个文件拖到窗口任意位置即自动比较
-          - 新增「只看差异」开关，一键隐藏所有相同行
-          - 并排 / 统一视图均加入差异色条与精细高亮
+          v1.2.0 更新 — Excel 表格专项升级：
+          - 工作表按「名称精确 → 名称相近 → 按位置 → 手动改配」四级配对
+          - 单元格矩阵比较，保留行列坐标、公式、类型、隐藏状态
+          - 行/列签名 Myers 对齐：插入行列不会导致后续整片误报
+          - 值 / 公式 / 类型 / 新增行 / 删除行分维度着色，附图例
+          - 工作表侧栏 + 并排双网格 + 差异清单联动，支持只看差异与上下跳转
+          - 导出带色 HTML 报告 + CSV 结构化差异清单
+          - 单边工作表单独标注，重命名独立报告
 
           使用方式：
           1. 下载 DocCompare-arm64.zip 并解压

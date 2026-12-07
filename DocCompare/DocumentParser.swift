@@ -237,7 +237,7 @@ enum DocumentParser {
     }
 
     /// 通过系统 unzip 读取压缩包内某个文件，零第三方依赖。
-    private static func readZipEntry(zip: URL, entry: String) -> String? {
+    static func readZipEntry(zip: URL, entry: String) -> String? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
         process.arguments = ["-p", zip.path, entry]
@@ -259,7 +259,7 @@ enum DocumentParser {
     }
 
     /// 列出压缩包内所有文件名。
-    private static func listZipEntries(zip: URL) -> [String] {
+    static func listZipEntries(zip: URL) -> [String] {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
         process.arguments = ["-Z1", zip.path]

@@ -188,6 +188,31 @@ enum DiffEngine {
         return edits.reversed()
     }
 
+    // MARK: 通用序列对齐（供表格行/列签名对齐复用）
+
+    /// 返回左右序列的对齐结果；nil 表示该侧为插入或删除。
+    static func alignedIndices(left: [String], right: [String]) -> [(Int?, Int?)] {
+        let edits = myersDiff(left, right)
+        var result: [(Int?, Int?)] = []
+        var li = 0
+        var ri = 0
+        for edit in edits {
+            switch edit {
+            case .equal:
+                result.append((li, ri))
+                li += 1
+                ri += 1
+            case .delete:
+                result.append((li, nil))
+                li += 1
+            case .insert:
+                result.append((nil, ri))
+                ri += 1
+            }
+        }
+        return result
+    }
+
     // MARK: 编辑脚本 → 对齐视图模型
 
     private static func align(_ edits: [Edit], left: [String], right: [String]) -> [DiffLine] {

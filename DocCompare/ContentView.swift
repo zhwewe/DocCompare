@@ -54,6 +54,11 @@ struct ContentView: View {
     @State private var rightDoc: ParsedDocument?
     @State private var diff: DiffResult?
 
+    @State private var leftWorkbook: WorkbookData?
+    @State private var rightWorkbook: WorkbookData?
+    @State private var workbookDiff: WorkbookDiff?
+    @State private var manualPairs: [String: String] = [:]
+
     @State private var isComparing = false
     @State private var errorMessage: String?
     @State private var viewMode: ViewMode = .sideBySide
@@ -201,7 +206,7 @@ struct ContentView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .disabled(diff == nil)
+            .disabled(diff == nil && workbookDiff == nil)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -220,6 +225,9 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let workbookDiff {
+            SpreadsheetCompareView(diff: workbookDiff, onRemap: performRemap)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let diff, let leftDoc, let rightDoc {
             VStack(spacing: 0) {
                 diffToolbar(diff: diff)
@@ -408,7 +416,11 @@ struct ContentView: View {
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
 
-            if let leftDoc, let rightDoc {
+            if let leftWorkbook, let rightWorkbook {
+                Text("\(leftWorkbook.fileName)  \(leftWorkbook.sheets.count) 个工作表   ↔   \(rightWorkbook.fileName)  \(rightWorkbook.sheets.count) 个工作表")
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            } else if let leftDoc, let rightDoc {
                 Text("\(leftDoc.fileName)  \(leftDoc.lines.count) 行   ↔   \(rightDoc.fileName)  \(rightDoc.lines.count) 行")
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -418,13 +430,18 @@ struct ContentView: View {
 
             Spacer()
 
-            if let diff, !diff.changedIndices.isEmpty {
+            if let workbookDiff {
+                Text("\(workbookDiff.totalDiffs) 处差异")
+                    .foregroundStyle(Color.accentColor)
+                Text("·")
+                    .foregroundStyle(.secondary)
+            } else if let diff, !diff.changedIndices.isEmpty {
                 Text("\(diff.changedIndices.count) 处差异")
                     .foregroundStyle(Color.accentColor)
                 Text("·")
                     .foregroundStyle(.secondary)
             }
-            Text("DocCompare v1.1 · Apple Silicon 原生")
+            Text("DocCompare v1.2 · Apple Silicon 原生")
                 .foregroundStyle(.secondary)
         }
         .font(.system(size: 10))
@@ -505,6 +522,9 @@ struct ContentView: View {
             leftDoc = nil
             rightDoc = nil
             diff = nil
+            leftWorkbook = nil
+            rightWorkbook = nil
+            workbookDiff = nil
             return
         }
 
@@ -512,25 +532,56 @@ struct ContentView: View {
         errorMessage = nil
         defer { isComparing = false }
 
-        do {
-            let result = try await Task.detached(priority: .userInitiated) {
-                let l = try DocumentParser.parse(url: leftURL)
-                let r = try DocumentParser.parse(url: rightURL)
-                let d = DiffEngine.compare(left: l.lines, right: r.lines)
-                return (l, r, d)
-            }.value
+        let bothSpreadsheets = DocumentType.detect(from: leftURL) == .xlsx
+            && DocumentType.detect(from: rightURL) == .xlsx
 
-            leftDoc = result.0
-            rightDoc = result.1
-            diff = result.2
-            currentDiffIndex = 0
+        do {
+            if bothSpreadsheets {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    let l = try WorkbookParser.parse(url: leftURL)
+                    let r = try WorkbookParser.parse(url: rightURL)
+                    let d = SpreadsheetEngine.compare(l, r, manualPairs: [:])
+                    return (l, r, d)
+                }.value
+
+                leftWorkbook = result.0
+                rightWorkbook = result.1
+                workbookDiff = result.2
+                manualPairs = [:]
+                leftDoc = nil
+                rightDoc = nil
+                diff = nil
+            } else {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    let l = try DocumentParser.parse(url: leftURL)
+                    let r = try DocumentParser.parse(url: rightURL)
+                    let d = DiffEngine.compare(left: l.lines, right: r.lines)
+                    return (l, r, d)
+                }.value
+
+                leftDoc = result.0
+                rightDoc = result.1
+                diff = result.2
+                currentDiffIndex = 0
+                leftWorkbook = nil
+                rightWorkbook = nil
+                workbookDiff = nil
+            }
         } catch let error as DocumentParseError {
             errorMessage = error.errorDescription ?? "解析文档失败"
             diff = nil
+            workbookDiff = nil
         } catch {
             errorMessage = error.localizedDescription
             diff = nil
+            workbookDiff = nil
         }
+    }
+
+    private func performRemap(_ pairs: [String: String]) {
+        guard let leftWorkbook, let rightWorkbook else { return }
+        manualPairs = pairs
+        workbookDiff = SpreadsheetEngine.compare(leftWorkbook, rightWorkbook, manualPairs: pairs)
     }
 
     private func moveDifference(_ direction: Int) {
@@ -539,7 +590,40 @@ struct ContentView: View {
         currentDiffIndex = (currentDiffIndex + direction + count) % count
     }
 
+    private func exportWorkbookReport(_ workbook: WorkbookDiff) {
+        let html = WorkbookExporter.html(workbook)
+        let panel = NSSavePanel()
+        panel.title = "导出表格对比报告"
+        panel.nameFieldStringValue = "DocCompare_Workbook_Report.html"
+        panel.allowedContentTypes = [.html]
+
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                try html.write(to: url, atomically: true, encoding: .utf8)
+                let base = url.deletingPathExtension().lastPathComponent
+                let csvURL = url.deletingLastPathComponent()
+                    .appendingPathComponent(base + "_diffs.csv")
+                try WorkbookExporter.csv(workbook).write(to: csvURL, atomically: true, encoding: .utf8)
+                NSWorkspace.shared.open(url)
+            } catch {
+                DispatchQueue.main.async {
+                    let alert = NSAlert()
+                    alert.messageText = "导出失败"
+                    alert.informativeText = error.localizedDescription
+                    alert.alertStyle = .warning
+                    alert.runModal()
+                }
+            }
+        }
+    }
+
     private func exportReport() {
+        if let workbookDiff {
+            exportWorkbookReport(workbookDiff)
+            return
+        }
+
         guard let diff, let leftDoc, let rightDoc else { return }
 
         let html = HTMLExporter.generate(
@@ -680,6 +764,86 @@ private struct FormatBadge: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 5))
+    }
+}
+
+// MARK: - 表格报告导出
+
+private enum WorkbookExporter {
+    static func html(_ workbook: WorkbookDiff) -> String {
+        var sections = ""
+        for pair in workbook.pairs {
+            sections += "<h2>\(escape(pair.title)) <small>\(pair.kind.label) · \(pair.diffCount) 处差异</small></h2>\n"
+            if pair.diffs.isEmpty {
+                sections += "<p class=\"none\">无差异</p>\n"
+                continue
+            }
+            sections += "<table><thead><tr><th>单元格</th><th>类型</th><th>旧值</th><th>新值</th></tr></thead><tbody>\n"
+            for item in pair.diffs {
+                let kinds = item.kinds.map { $0.label }.joined(separator: "/")
+                sections += "<tr><td>\(escape(item.address))</td><td>\(escape(kinds))</td>"
+                    + "<td>\(escape(item.oldText))</td><td>\(escape(item.newText))</td></tr>\n"
+            }
+            sections += "</tbody></table>\n"
+        }
+
+        return """
+        <!DOCTYPE html>
+        <html lang="zh-CN">
+        <head>
+        <meta charset="utf-8">
+        <title>DocCompare 表格对比报告</title>
+        <style>
+        body { font-family: -apple-system, "PingFang SC", Menlo, monospace; font-size: 12px; margin: 24px; color: #1d1d1f; }
+        h1 { font-size: 20px; margin-bottom: 4px; }
+        h2 { font-size: 14px; margin-top: 22px; border-bottom: 1px solid #e5e5e5; padding-bottom: 4px; }
+        h2 small { font-weight: normal; color: #86868b; margin-left: 8px; }
+        .meta { color: #6e6e73; margin-bottom: 12px; }
+        .none { color: #86868b; }
+        table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+        th, td { border-bottom: 1px solid #e5e5e5; padding: 3px 8px; text-align: left; word-break: break-all; }
+        th { background: #f5f5f7; }
+        td:nth-child(1) { width: 90px; font-family: Menlo, monospace; }
+        td:nth-child(2) { width: 120px; }
+        </style>
+        </head>
+        <body>
+        <h1>DocCompare 表格对比报告</h1>
+        <div class="meta">\(escape(workbook.leftFileName)) &nbsp;↔&nbsp; \(escape(workbook.rightFileName)) · 共 \(workbook.totalDiffs) 处差异</div>
+        \(sections)
+        </body>
+        </html>
+        """
+    }
+
+    static func csv(_ workbook: WorkbookDiff) -> String {
+        var lines = ["sheet,cell,kind,old_value,new_value"]
+        for pair in workbook.pairs {
+            for item in pair.diffs {
+                let kinds = item.kinds.map { $0.label }.joined(separator: "/")
+                let row = [pair.title, item.address, kinds, item.oldText, item.newText]
+                    .map { csvCell($0) }
+                    .joined(separator: ",")
+                lines.append(row)
+            }
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    private static func csvCell(_ value: String) -> String {
+        if value.contains(",") || value.contains("\"") || value.contains("\n") {
+            return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        }
+        return value
+    }
+
+    private static func escape(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "'", with: "&#39;")
     }
 }
 
