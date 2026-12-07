@@ -137,7 +137,9 @@ enum SpreadsheetEngine {
 
         // 1. 名称精确匹配
         for (li, sheet) in left.sheets.enumerated() where leftMatch[li] == nil {
-            if let ri = right.sheets.firstIndex(where: { $0.name == sheet.name && !usedRight.contains($0) }) {
+            if let ri = right.sheets.indices.first(where: {
+                right.sheets[$0].name == sheet.name && !usedRight.contains($0)
+            }) {
                 leftMatch[li] = ri
                 matchMode[li] = "同名"
                 usedRight.insert(ri)
@@ -148,7 +150,9 @@ enum SpreadsheetEngine {
         for (li, sheet) in left.sheets.enumerated() where leftMatch[li] == nil {
             let key = normalize(sheet.name)
             guard !key.isEmpty else { continue }
-            if let ri = right.sheets.firstIndex(where: { normalize($0.name) == key && !usedRight.contains($0) }) {
+            if let ri = right.sheets.indices.first(where: {
+                normalize(right.sheets[$0].name) == key && !usedRight.contains($0)
+            }) {
                 leftMatch[li] = ri
                 matchMode[li] = "名称相近"
                 usedRight.insert(ri)
