@@ -1015,7 +1015,8 @@ private enum WorkbookExporter {
     static func html(_ workbook: WorkbookDiff) -> String {
         var sections = ""
         for pair in workbook.pairs {
-            sections += "<h2>\(escape(pair.title)) <small>\(pair.kind.label) · \(pair.diffCount) 处差异</small></h2>\n"            if pair.diffs.isEmpty {
+            sections += "<h2>\(escape(pair.title)) <small>\(pair.kind.label) · \(pair.diffCount) 处差异</small></h2>\n"
+            if pair.diffs.isEmpty {
                 sections += "<p class=\"none\">无差异</p>\n"
                 continue
             }
