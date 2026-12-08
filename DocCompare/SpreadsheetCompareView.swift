@@ -22,6 +22,79 @@ private struct VisibleColumn: Identifiable {
     let info: ColumnInfo
 }
 
+/// 列头单元格：悬停时露出「隐藏此列」按钮，右键菜单同样可隐藏。
+private struct ColumnHeaderCell: View {
+    let column: ColumnInfo
+    let side: DiffSide
+    let accentColor: Color
+    let onHide: () -> Void
+
+    @State private var hovering = false
+
+    private var index: Int? { side == .left ? column.leftIndex : column.rightIndex }
+    private var title: String { side == .left ? column.leftTitle : column.rightTitle }
+    private var missing: Bool { index == nil }
+    private var dirty: Bool { column.hasDiff }
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Text(SpreadsheetEngine.columnName(index))
+                .font(.system(size: 8, weight: .bold, design: .monospaced))
+                .foregroundStyle(missing
+                                 ? Color.secondary.opacity(0.35)
+                                 : (dirty ? Palette.dirty : accentColor.opacity(0.72)))
+
+            Text(missing ? "" : title)
+                .font(.system(size: 10, weight: dirty ? .bold : .semibold))
+                .foregroundStyle(dirty ? Color.primary : Color.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 0)
+
+            if hovering {
+                Button(action: onHide) {
+                    Image(systemName: "eye.slash")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(Color.secondary)
+                        .frame(width: 13, height: 13)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("隐藏此列（\(SpreadsheetEngine.columnName(index))）")
+            } else if dirty {
+                Text("\(column.diffCount)")
+                    .font(.system(size: 8, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 3.5)
+                    .padding(.vertical, 0.5)
+                    .background(Palette.dirty, in: Capsule())
+            }
+        }
+        .padding(.horizontal, 5)
+        .frame(width: CGFloat(column.width), height: 24, alignment: .leading)
+        .background(missing
+                    ? Color.secondary.opacity(0.08)
+                    : (dirty ? Palette.dirty.opacity(0.10) : Color.clear))
+        .overlay(alignment: .bottom) {
+            if dirty {
+                Rectangle()
+                    .fill(Palette.dirty.opacity(0.70))
+                    .frame(height: 2)
+            }
+        }
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(Color.secondary.opacity(0.18))
+                .frame(width: 1)
+        }
+        .onHover { hovering = $0 }
+        .contextMenu {
+            Button("隐藏此列 \(SpreadsheetEngine.columnName(index))") { onHide() }
+        }
+    }
+}
+
 struct SpreadsheetCompareView: View {
     let diff: WorkbookDiff
     let onRemap: ([String: String]) -> Void
@@ -30,6 +103,8 @@ struct SpreadsheetCompareView: View {
     @State private var currentDiffIndex = 0
     @State private var showPairingEditor = false
     @State private var manualPairs: [String: String] = [:]
+    /// 用户手动隐藏的列（值为对齐后的列序号，左右两侧同时隐藏）
+    @State private var hiddenColumns: Set<Int> = []
     @AppStorage("DocCompare.onlyDifferences") private var onlyDifferences = false
     @AppStorage("DocCompare.onlyDiffColumns") private var onlyDiffColumns = true
 
@@ -42,20 +117,31 @@ struct SpreadsheetCompareView: View {
         return onlyDifferences ? pair.rows.filter { $0.hasDiff } : pair.rows
     }
 
-    private var visibleColumns: [VisibleColumn] {
+    /// 未手动隐藏时应当展示的列：开了「只看差异列」则收窄到差异列及左右各一列
+    private var baseColumnIDs: [Int] {
         guard let pair = selectedPair else { return [] }
-        let all = pair.columns
-        guard onlyDiffColumns, !pair.diffColumnFocus.isEmpty else {
-            return all.indices.map { VisibleColumn(id: $0, info: all[$0]) }
+        if onlyDiffColumns, !pair.diffColumnFocus.isEmpty {
+            return pair.diffColumnFocus
         }
-        return pair.diffColumnFocus
-            .filter { $0 >= 0 && $0 < all.count }
-            .map { VisibleColumn(id: $0, info: all[$0]) }
+        return Array(pair.columns.indices)
     }
 
-    private var hiddenColumnCount: Int {
+    private var visibleColumns: [VisibleColumn] {
+        guard let pair = selectedPair else { return [] }
+        return baseColumnIDs
+            .filter { $0 >= 0 && $0 < pair.columns.count && !hiddenColumns.contains($0) }
+            .map { VisibleColumn(id: $0, info: pair.columns[$0]) }
+    }
+
+    /// 用户手动隐藏且当前确实存在的列
+    private var manuallyHiddenColumns: [Int] {
+        baseColumnIDs.filter { hiddenColumns.contains($0) }
+    }
+
+    /// 被「只看差异列」自动收起的列数
+    private var collapsedColumnCount: Int {
         guard let pair = selectedPair else { return 0 }
-        return max(0, pair.columns.count - visibleColumns.count)
+        return max(0, pair.columns.count - baseColumnIDs.count)
     }
 
     private var currentDiffTarget: CellDiff? {
@@ -81,6 +167,9 @@ struct SpreadsheetCompareView: View {
             mainArea
         }
         .frame(minWidth: 880, minHeight: 460)
+        .onChange(of: selectedPair?.id) { _ in
+            hiddenColumns.removeAll()
+        }
     }
 
     // MARK: - 侧栏
@@ -259,6 +348,17 @@ struct SpreadsheetCompareView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
 
+            Text(diff.mode.shortLabel)
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(diff.mode == .formulas ? Palette.formula : Color.secondary)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(
+                    (diff.mode == .formulas ? Palette.formula : Color.secondary).opacity(0.12),
+                    in: RoundedRectangle(cornerRadius: 3)
+                )
+                .help(diff.mode.helpText)
+
             if pair.diffCount > 0 {
                 HStack(spacing: 4) {
                     Text("\(pair.diffRowCount) 行")
@@ -298,10 +398,37 @@ struct SpreadsheetCompareView: View {
             .controlSize(.small)
             .help("仅显示有差异的列，并保留左右各一列上下文")
 
-            if hiddenColumnCount > 0 {
-                Text("收起 \(hiddenColumnCount) 列")
+            if collapsedColumnCount > 0 {
+                Text("收起 \(collapsedColumnCount) 列")
                     .font(.system(size: 9))
                     .foregroundStyle(.secondary)
+            }
+
+            if !manuallyHiddenColumns.isEmpty {
+                Menu {
+                    ForEach(manuallyHiddenColumns, id: \.self) { columnID in
+                        Button("恢复 \(columnHeaderLabel(columnID))") {
+                            hiddenColumns.remove(columnID)
+                        }
+                    }
+                    Divider()
+                    Button("全部恢复") { hiddenColumns.removeAll() }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "eye.slash")
+                            .font(.system(size: 9))
+                        Text("已隐藏 \(manuallyHiddenColumns.count) 列")
+                            .font(.system(size: 9, weight: .medium))
+                    }
+                    .foregroundStyle(Palette.typeChange)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(Palette.typeChange.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("点击恢复被隐藏的列")
             }
 
             Divider().frame(height: 18)
@@ -352,6 +479,17 @@ struct SpreadsheetCompareView: View {
     private func moveDifference(_ direction: Int) {
         guard let pair = selectedPair, !pair.diffs.isEmpty else { return }
         currentDiffIndex = (currentDiffIndex + direction + pair.diffs.count) % pair.diffs.count
+    }
+
+    /// 隐藏列菜单里的可读标签：列字母 + 列名
+    private func columnHeaderLabel(_ columnID: Int) -> String {
+        guard let pair = selectedPair, columnID >= 0, columnID < pair.columns.count else {
+            return "该列"
+        }
+        let info = pair.columns[columnID]
+        let letter = SpreadsheetEngine.columnName(info.rightIndex ?? info.leftIndex)
+        let title = info.rightTitle.isEmpty ? info.leftTitle : info.rightTitle
+        return title.isEmpty || title == letter ? letter : "\(letter) · \(title)"
     }
 
     // MARK: - 配色
@@ -430,6 +568,10 @@ struct SpreadsheetCompareView: View {
             .background(Color(nsColor: .underPageBackgroundColor))
             .onChange(of: currentDiffIndex) { _ in
                 guard let target = currentDiffTarget else { return }
+                // 跳到被隐藏的列时先恢复该列，否则用户会觉得「下一处」没反应
+                if hiddenColumns.contains(target.col) {
+                    hiddenColumns.remove(target.col)
+                }
                 let identifier = cellIdentifier(row: target.row, col: target.col)
                 withAnimation(.easeInOut(duration: 0.18)) {
                     proxy.scrollTo(identifier, anchor: .center)
@@ -513,59 +655,14 @@ struct SpreadsheetCompareView: View {
                 .background(Color(nsColor: .controlBackgroundColor).opacity(0.9))
 
             ForEach(columns) { entry in
-                columnHeaderCell(column: entry.info, side: side)
+                ColumnHeaderCell(column: entry.info,
+                                 side: side,
+                                 accentColor: accent(side),
+                                 onHide: { hiddenColumns.insert(entry.id) })
             }
         }
         .frame(height: 24)
         .background(Color(nsColor: .controlBackgroundColor))
-    }
-
-    private func columnHeaderCell(column: ColumnInfo, side: DiffSide) -> some View {
-        let index = side == .left ? column.leftIndex : column.rightIndex
-        let title = side == .left ? column.leftTitle : column.rightTitle
-        let missing = index == nil
-        let dirty = column.hasDiff
-        return HStack(spacing: 3) {
-            Text(SpreadsheetEngine.columnName(index))
-                .font(.system(size: 8, weight: .bold, design: .monospaced))
-                .foregroundStyle(missing
-                                 ? Color.secondary.opacity(0.35)
-                                 : (dirty ? Palette.dirty : accent(side).opacity(0.72)))
-
-            Text(missing ? "" : title)
-                .font(.system(size: 10, weight: dirty ? .bold : .semibold))
-                .foregroundStyle(dirty ? Color.primary : Color.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-
-            Spacer(minLength: 0)
-
-            if dirty {
-                Text("\(column.diffCount)")
-                    .font(.system(size: 8, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 3.5)
-                    .padding(.vertical, 0.5)
-                    .background(Palette.dirty, in: Capsule())
-            }
-        }
-        .padding(.horizontal, 5)
-        .frame(width: CGFloat(column.width), height: 24, alignment: .leading)
-        .background(missing
-                    ? Color.secondary.opacity(0.08)
-                    : (dirty ? Palette.dirty.opacity(0.10) : Color.clear))
-        .overlay(alignment: .bottom) {
-            if dirty {
-                Rectangle()
-                    .fill(Palette.dirty.opacity(0.70))
-                    .frame(height: 2)
-            }
-        }
-        .overlay(alignment: .trailing) {
-            Rectangle()
-                .fill(Color.secondary.opacity(0.18))
-                .frame(width: 1)
-        }
     }
 
     private func gridRow(row: DisplayRow, offset: Int, side: DiffSide, columns: [VisibleColumn]) -> some View {
@@ -631,7 +728,7 @@ struct SpreadsheetCompareView: View {
         let fill = cellFill(item.kinds, side: side)
         let border = cellBorder(item.kinds, side: side)
         let textColor = cellTextColor(item.kinds, side: side, empty: item.cell.isReallyEmpty)
-        return Text(item.cell.displayText)
+        return Text(item.text)
             .font(.system(size: 10.5, weight: hasDiff ? .semibold : .regular, design: .monospaced))
             .lineLimit(1)
             .truncationMode(.tail)
@@ -652,8 +749,8 @@ struct SpreadsheetCompareView: View {
                     .frame(width: 1)
             }
             .help(hasDiff
-                  ? "\(item.kinds.map { $0.label }.joined(separator: " / "))\n\(item.cell.displayText)"
-                  : item.cell.displayText)
+                  ? "\(item.kinds.map { $0.label }.joined(separator: " / "))\n\(item.text)"
+                  : item.text)
     }
 
     // MARK: - 差异清单（同一行的差异合并为一条）

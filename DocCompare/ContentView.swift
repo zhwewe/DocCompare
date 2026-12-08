@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 import UniformTypeIdentifiers
 
 // MARK: - 辅助类型
@@ -68,6 +69,20 @@ struct ContentView: View {
     @State private var isWindowDropTarget = false
 
     @AppStorage("DocCompare.onlyDifferences") private var onlyDifferences = false
+    @AppStorage("DocCompare.compareMode") private var compareModeRaw = SpreadsheetCompareMode.values.rawValue
+
+    @State private var showAbout = false
+
+    private var compareMode: SpreadsheetCompareMode {
+        SpreadsheetCompareMode(rawValue: compareModeRaw) ?? .values
+    }
+
+    private var appVersion: String {
+        let info = Bundle.main.infoDictionary
+        let short = info?["CFBundleShortVersionString"] as? String ?? "1.5"
+        let build = info?["CFBundleVersion"] as? String ?? "6"
+        return "\(short) (\(build))"
+    }
 
     private var comparisonKey: String {
         "\(leftURL?.path ?? "")||\(rightURL?.path ?? "")"
@@ -119,6 +134,15 @@ struct ContentView: View {
         }
         .task(id: comparisonKey) {
             await performComparison()
+        }
+        .onChange(of: compareModeRaw) { _ in
+            recomputeWorkbook()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .docCompareShowAbout)) { _ in
+            showAbout = true
+        }
+        .sheet(isPresented: $showAbout) {
+            AboutView(version: appVersion)
         }
     }
 
@@ -190,6 +214,27 @@ struct ContentView: View {
 
             Spacer(minLength: 8)
 
+            if workbookDiff != nil {
+                HStack(spacing: 5) {
+                    Image(systemName: "function")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .help("表格比较内容")
+
+                    Picker("", selection: Binding(
+                        get: { compareMode },
+                        set: { compareModeRaw = $0.rawValue }
+                    )) {
+                        ForEach(SpreadsheetCompareMode.allCases) { mode in
+                            Text(mode.shortLabel).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 124)
+                    .help("「数值」忽略公式差异只比结果；「公式」连公式写法一起比")
+                }
+            }
+
             Picker("", selection: $viewMode) {
                 ForEach(ViewMode.allCases) { mode in
                     Label(mode.rawValue, systemImage: mode.iconName).tag(mode)
@@ -207,6 +252,17 @@ struct ContentView: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
             .disabled(diff == nil && workbookDiff == nil)
+
+            Button {
+                showAbout = true
+            } label: {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 13))
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help("关于 DocCompare · 联系方式 e24@foxmail.com")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -431,6 +487,10 @@ struct ContentView: View {
             Spacer()
 
             if let workbookDiff {
+                Text(workbookDiff.mode == .formulas ? "公式模式" : "数值模式")
+                    .foregroundStyle(.secondary)
+                Text("·")
+                    .foregroundStyle(.secondary)
                 Text("\(workbookDiff.totalDiffs) 处差异")
                     .foregroundStyle(Color.accentColor)
                 Text("·")
@@ -441,8 +501,15 @@ struct ContentView: View {
                 Text("·")
                     .foregroundStyle(.secondary)
             }
-            Text("DocCompare v1.4 · Apple Silicon 原生")
-                .foregroundStyle(.secondary)
+            Button {
+                showAbout = true
+            } label: {
+                Text("DocCompare v\(appVersion) · e24@foxmail.com")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("查看关于与联系方式")
         }
         .font(.system(size: 10))
         .foregroundStyle(.secondary)
@@ -537,10 +604,11 @@ struct ContentView: View {
 
         do {
             if bothSpreadsheets {
+                let mode = compareMode
                 let result = try await Task.detached(priority: .userInitiated) {
                     let l = try WorkbookParser.parse(url: leftURL)
                     let r = try WorkbookParser.parse(url: rightURL)
-                    let d = SpreadsheetEngine.compare(l, r, manualPairs: [:])
+                    let d = SpreadsheetEngine.compare(l, r, manualPairs: [:], mode: mode)
                     return (l, r, d)
                 }.value
 
@@ -581,7 +649,19 @@ struct ContentView: View {
     private func performRemap(_ pairs: [String: String]) {
         guard let leftWorkbook, let rightWorkbook else { return }
         manualPairs = pairs
-        workbookDiff = SpreadsheetEngine.compare(leftWorkbook, rightWorkbook, manualPairs: pairs)
+        workbookDiff = SpreadsheetEngine.compare(leftWorkbook,
+                                                 rightWorkbook,
+                                                 manualPairs: pairs,
+                                                 mode: compareMode)
+    }
+
+    /// 切换「数值 / 公式」模式后，用已解析的两份工作簿重新比较，无需再次读文件。
+    private func recomputeWorkbook() {
+        guard let leftWorkbook, let rightWorkbook else { return }
+        workbookDiff = SpreadsheetEngine.compare(leftWorkbook,
+                                                 rightWorkbook,
+                                                 manualPairs: manualPairs,
+                                                 mode: compareMode)
     }
 
     private func moveDifference(_ direction: Int) {
@@ -653,6 +733,168 @@ struct ContentView: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - 关于
+
+extension Notification.Name {
+    static let docCompareShowAbout = Notification.Name("DocCompareShowAbout")
+}
+
+struct AboutView: View {
+    let version: String
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
+
+    private let contact = "e24@foxmail.com"
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            detailGrid
+            Divider()
+            contactCard
+            Divider()
+            footer
+        }
+        .frame(width: 392)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var header: some View {
+        VStack(spacing: 8) {
+            Image(nsImage: NSApplication.shared.applicationIconImage
+                  ?? NSImage(named: "AppIcon")
+                  ?? NSImage(size: NSSize(width: 82, height: 82)))
+                .resizable()
+                .frame(width: 82, height: 82)
+                .shadow(color: .black.opacity(0.16), radius: 6, y: 3)
+
+            Text("DocCompare")
+                .font(.system(size: 21, weight: .bold))
+
+            Text("文档对比 · 版本 \(version)")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+
+            Text("Apple Silicon 原生 · 无需登录 · 本地比较不上传")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary.opacity(0.85))
+        }
+        .padding(.top, 22)
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity)
+    }
+
+    private var detailGrid: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            aboutRow(icon: "doc.text", color: .blue,
+                     title: "纯文本 / 代码",
+                     detail: "txt、md、json、swift、py 等，行级差异并排与统一视图")
+
+            aboutRow(icon: "doc.richtext", color: .indigo,
+                     title: "Word 文档",
+                     detail: "docx 段落级比较")
+
+            aboutRow(icon: "tablecells", color: .green,
+                     title: "Excel 表格",
+                     detail: "多工作表自动配对；数值 / 公式两种比较模式；列可隐藏")
+
+            aboutRow(icon: "rectangle.on.rectangle.angled", color: .orange,
+                     title: "PowerPoint",
+                     detail: "pptx 幻灯片文本比较")
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+    }
+
+    private func aboutRow(icon: String, color: Color, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 11))
+                .foregroundStyle(color)
+                .frame(width: 16, height: 14)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(detail)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var contactCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("联系方式")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 8) {
+                Image(systemName: "envelope.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.accentColor)
+
+                Text(contact)
+                    .font(.system(size: 13, weight: .medium, design: .monospaced))
+                    .textSelection(.enabled)
+
+                Spacer(minLength: 6)
+
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(contact, forType: .string)
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { copied = false }
+                } label: {
+                    Label(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 10))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Link(destination: URL(string: "mailto:\(contact)")!) {
+                    Label("写邮件", systemImage: "paperplane")
+                        .font(.system(size: 10))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color.accentColor.opacity(0.20), lineWidth: 1)
+            )
+
+            Text("遇到问题、想要新功能，或发现对比结果不对，直接发邮件说明即可。")
+                .font(.system(size: 9))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+    }
+
+    private var footer: some View {
+        HStack(spacing: 8) {
+            Text("© 2026 DocCompare")
+                .font(.system(size: 9))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button("关闭") { dismiss() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .keyboardShortcut(.defaultAction)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
     }
 }
 
@@ -773,8 +1015,7 @@ private enum WorkbookExporter {
     static func html(_ workbook: WorkbookDiff) -> String {
         var sections = ""
         for pair in workbook.pairs {
-            sections += "<h2>\(escape(pair.title)) <small>\(pair.kind.label) · \(pair.diffCount) 处差异</small></h2>\n"
-            if pair.diffs.isEmpty {
+            sections += "<h2>\(escape(pair.title)) <small>\(pair.kind.label) · \(pair.diffCount) 处差异</small></h2>\n"            if pair.diffs.isEmpty {
                 sections += "<p class=\"none\">无差异</p>\n"
                 continue
             }
@@ -809,7 +1050,7 @@ private enum WorkbookExporter {
         </head>
         <body>
         <h1>DocCompare 表格对比报告</h1>
-        <div class="meta">\(escape(workbook.leftFileName)) &nbsp;↔&nbsp; \(escape(workbook.rightFileName)) · 共 \(workbook.totalDiffs) 处差异</div>
+        <div class="meta">\(escape(workbook.leftFileName)) &nbsp;↔&nbsp; \(escape(workbook.rightFileName)) · 共 \(workbook.totalDiffs) 处差异 · \(workbook.mode == .formulas ? "公式模式" : "数值模式")</div>
         \(sections)
         </body>
         </html>

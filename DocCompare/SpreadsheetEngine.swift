@@ -2,6 +2,40 @@ import Foundation
 
 // MARK: - 表格差异模型
 
+/// 表格比较模式：只比数值，或连公式一起比。
+enum SpreadsheetCompareMode: String, CaseIterable, Identifiable, Sendable {
+    case values
+    case formulas
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .values:   return "只比数值"
+        case .formulas: return "比较公式"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .values:   return "数值"
+        case .formulas: return "公式"
+        }
+    }
+
+    var helpText: String {
+        switch self {
+        case .values:
+            return "忽略公式差异，只比较单元格的计算结果。公式写法不同但结果一致时视为无差异。"
+        case .formulas:
+            return "同时比较公式与计算结果，公式被改写（即使结果相同）也会被标出。"
+        }
+    }
+
+    /// 展示文本：数值模式显示结果，公式模式显示公式
+    var showsFormulaText: Bool { self == .formulas }
+}
+
 enum CellChangeKind: String, Sendable {
     case value
     case formula
@@ -31,9 +65,9 @@ struct CellDiff: Sendable, Identifiable {
     let left: CellData
     let right: CellData
     let kinds: [CellChangeKind]
-
-    var oldText: String { left.isReallyEmpty ? "（空）" : left.displayText }
-    var newText: String { right.isReallyEmpty ? "（空）" : right.displayText }
+    /// 按当前比较模式预计算好的两侧文本（公式模式显示公式，数值模式显示结果）
+    let oldText: String
+    let newText: String
 
     var address: String {
         if let rightRow, let rightCol {
@@ -59,6 +93,8 @@ struct CellDiff: Sendable, Identifiable {
 struct DisplayCell: Sendable {
     let cell: CellData
     let kinds: [CellChangeKind]
+    /// 按当前比较模式决定展示的文本
+    let text: String
 }
 
 struct DisplayRow: Sendable, Identifiable {
@@ -159,6 +195,8 @@ struct WorkbookDiff: Sendable {
     let pairs: [SheetPair]
     let leftFileName: String
     let rightFileName: String
+    /// 本次比较使用的模式，供界面提示与导出标注
+    let mode: SpreadsheetCompareMode
 
     var totalDiffs: Int { pairs.reduce(0) { $0 + $1.diffCount } }
 }
@@ -168,7 +206,8 @@ struct WorkbookDiff: Sendable {
 enum SpreadsheetEngine {
     static func compare(_ left: WorkbookData,
                         _ right: WorkbookData,
-                        manualPairs: [String: String] = [:]) -> WorkbookDiff {
+                        manualPairs: [String: String] = [:],
+                        mode: SpreadsheetCompareMode = .values) -> WorkbookDiff {
         var leftMatch: [Int: Int] = [:]
         var matchMode: [Int: String] = [:]
         var usedRight = Set<Int>()
@@ -226,7 +265,8 @@ enum SpreadsheetEngine {
                     left: leftSheet,
                     right: rightSheet,
                     matchedBy: matchMode[li] ?? "自动",
-                    leftOnly: false
+                    leftOnly: false,
+                    mode: mode
                 ))
             } else {
                 pairs.append(makePair(
@@ -234,7 +274,8 @@ enum SpreadsheetEngine {
                     left: leftSheet,
                     right: nil,
                     matchedBy: "单边",
-                    leftOnly: true
+                    leftOnly: true,
+                    mode: mode
                 ))
             }
         }
@@ -244,14 +285,16 @@ enum SpreadsheetEngine {
                 left: nil,
                 right: rightSheet,
                 matchedBy: "单边",
-                leftOnly: false
+                leftOnly: false,
+                mode: mode
             ))
         }
 
         return WorkbookDiff(
             pairs: pairs,
             leftFileName: left.fileName,
-            rightFileName: right.fileName
+            rightFileName: right.fileName,
+            mode: mode
         )
     }
 
@@ -265,24 +308,36 @@ enum SpreadsheetEngine {
 
     // MARK: 签名
 
-    private static func rowSignature(_ sheet: SheetData, _ row: Int) -> String {
+    /// 行签名用于对齐。"只比数值"模式下不把公式计入签名，
+    /// 否则公式改写会误判为整行增删。
+    private static func rowSignature(_ sheet: SheetData,
+                                     _ row: Int,
+                                     mode: SpreadsheetCompareMode) -> String {
         var parts: [String] = []
         for col in 0...max(0, sheet.maxCol) {
             let cell = sheet.cell(row: row, col: col)
             if cell.isReallyEmpty { continue }
-            parts.append("\(col):\(cell.kind.rawValue):\(cell.value):\(cell.formula ?? "")")
+            if mode.showsFormulaText {
+                parts.append("\(col):\(cell.kind.rawValue):\(cell.value):\(cell.formula ?? "")")
+            } else {
+                parts.append("\(col):\(cell.kind.rawValue):\(cell.value)")
+            }
         }
         return parts.joined(separator: "|")
     }
 
-    private static func columnSignature(_ sheet: SheetData, _ col: Int) -> String {
+    private static func columnSignature(_ sheet: SheetData,
+                                        _ col: Int,
+                                        mode: SpreadsheetCompareMode) -> String {
         var parts: [String] = []
         for row in 0...max(0, sheet.maxRow) {
             let cell = sheet.cell(row: row, col: col)
             if cell.isReallyEmpty {
                 parts.append("-")
-            } else {
+            } else if mode.showsFormulaText {
                 parts.append("\(cell.kind.rawValue):\(cell.value):\(cell.formula ?? "")")
+            } else {
+                parts.append("\(cell.kind.rawValue):\(cell.value)")
             }
         }
         return parts.joined(separator: ";")
@@ -302,11 +357,16 @@ enum SpreadsheetEngine {
         return a.value == b.value
     }
 
-    private static func changes(left: CellData, right: CellData) -> [CellChangeKind] {
+    private static func changes(left: CellData,
+                                right: CellData,
+                                mode: SpreadsheetCompareMode) -> [CellChangeKind] {
         var result: [CellChangeKind] = []
         if left.kind != right.kind { result.append(.typeChange) }
         if !valuesEqual(left, right) { result.append(.value) }
-        if (left.formula ?? "") != (right.formula ?? "") { result.append(.formula) }
+        // 「只比数值」模式完全忽略公式差异
+        if mode.showsFormulaText, (left.formula ?? "") != (right.formula ?? "") {
+            result.append(.formula)
+        }
         return result
     }
 
@@ -364,15 +424,16 @@ enum SpreadsheetEngine {
                                     leftCol: Int?,
                                     rightCol: Int?,
                                     rows: [(Int?, Int?)],
-                                    headerTitles: (String, String)) -> Double {
+                                    headerTitles: (String, String),
+                                    mode: SpreadsheetCompareMode) -> Double {
         var widest = max(displayWidth(headerTitles.0), displayWidth(headerTitles.1))
         widest = max(widest, 3)
         for (leftRow, rightRow) in rows {
             if let leftRow, let leftCol {
-                widest = max(widest, displayWidth(cell(left, row: leftRow, col: leftCol).displayText))
+                widest = max(widest, displayWidth(cell(left, row: leftRow, col: leftCol).displayText(for: mode)))
             }
             if let rightRow, let rightCol {
-                widest = max(widest, displayWidth(cell(right, row: rightRow, col: rightCol).displayText))
+                widest = max(widest, displayWidth(cell(right, row: rightRow, col: rightCol).displayText(for: mode)))
             }
         }
         return min(260, max(84, Double(widest) * 6.9 + 20))
@@ -394,29 +455,30 @@ enum SpreadsheetEngine {
                                  left: SheetData?,
                                  right: SheetData?,
                                  matchedBy: String,
-                                 leftOnly: Bool) -> SheetPair {
+                                 leftOnly: Bool,
+                                 mode: SpreadsheetCompareMode) -> SheetPair {
         let leftRowSigs: [String] = left.map { sheet in
             let rows: [String] = sheet.maxRow < 0
                 ? []
-                : (0...sheet.maxRow).map { rowSignature(sheet, $0) }
+                : (0...sheet.maxRow).map { rowSignature(sheet, $0, mode: mode) }
             return rows
         } ?? []
         let rightRowSigs: [String] = right.map { sheet in
             let rows: [String] = sheet.maxRow < 0
                 ? []
-                : (0...sheet.maxRow).map { rowSignature(sheet, $0) }
+                : (0...sheet.maxRow).map { rowSignature(sheet, $0, mode: mode) }
             return rows
         } ?? []
         let leftColSigs: [String] = left.map { sheet in
             let columns: [String] = sheet.maxCol < 0
                 ? []
-                : (0...sheet.maxCol).map { columnSignature(sheet, $0) }
+                : (0...sheet.maxCol).map { columnSignature(sheet, $0, mode: mode) }
             return columns
         } ?? []
         let rightColSigs: [String] = right.map { sheet in
             let columns: [String] = sheet.maxCol < 0
                 ? []
-                : (0...sheet.maxCol).map { columnSignature(sheet, $0) }
+                : (0...sheet.maxCol).map { columnSignature(sheet, $0, mode: mode) }
             return columns
         } ?? []
 
@@ -435,8 +497,8 @@ enum SpreadsheetEngine {
 
         var columns: [ColumnInfo] = []
         for (leftCol, rightCol) in columnAlignments {
-            let leftTitle = cell(left, row: 0, col: leftCol).displayText
-            let rightTitle = cell(right, row: 0, col: rightCol).displayText
+            let leftTitle = cell(left, row: 0, col: leftCol).displayText(for: mode)
+            let rightTitle = cell(right, row: 0, col: rightCol).displayText(for: mode)
             let titles = (
                 leftTitle.isEmpty ? columnName(leftCol) : leftTitle,
                 rightTitle.isEmpty ? columnName(rightCol) : rightTitle
@@ -451,7 +513,8 @@ enum SpreadsheetEngine {
                                    leftCol: leftCol,
                                    rightCol: rightCol,
                                    rows: rowAlignments,
-                                   headerTitles: titles),
+                                   headerTitles: titles,
+                                   mode: mode),
                 diffCount: 0
             ))
         }
@@ -478,11 +541,15 @@ enum SpreadsheetEngine {
                 } else if rightRow == nil {
                     kinds = leftCell.isReallyEmpty ? [] : [.removedRow]
                 } else {
-                    kinds = changes(left: leftCell, right: rightCell)
+                    kinds = changes(left: leftCell, right: rightCell, mode: mode)
                 }
 
-                leftCells.append(DisplayCell(cell: leftCell, kinds: kinds))
-                rightCells.append(DisplayCell(cell: rightCell, kinds: kinds))
+                leftCells.append(DisplayCell(cell: leftCell,
+                                             kinds: kinds,
+                                             text: leftCell.displayText(for: mode)))
+                rightCells.append(DisplayCell(cell: rightCell,
+                                              kinds: kinds,
+                                              text: rightCell.displayText(for: mode)))
 
                 if !kinds.isEmpty {
                     rowHasDiff = true
@@ -496,7 +563,9 @@ enum SpreadsheetEngine {
                         rightCol: column.rightIndex,
                         left: leftCell,
                         right: rightCell,
-                        kinds: kinds
+                        kinds: kinds,
+                        oldText: leftCell.isReallyEmpty ? "（空）" : leftCell.displayText(for: mode),
+                        newText: rightCell.isReallyEmpty ? "（空）" : rightCell.displayText(for: mode)
                     ))
                 }
             }

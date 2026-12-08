@@ -40,6 +40,16 @@ struct CellData: Equatable, Sendable {
         }
         return value
     }
+
+    /// 按比较模式取展示文本。
+    /// - 数值模式：显示计算结果（公式单元格显示缓存值），便于核对数据。
+    /// - 公式模式：显示公式（无公式时显示值），便于核对计算逻辑。
+    func displayText(for mode: SpreadsheetCompareMode) -> String {
+        switch mode {
+        case .values:   return value
+        case .formulas: return displayText
+        }
+    }
 }
 
 struct SheetData: Sendable {
